@@ -1,0 +1,235 @@
+# Roadmap — Agentic SDLC Platform
+
+A multi-agent platform that takes a feature request through requirements, design, implementation, review and testing, with human approval at key points, full observability and cost control.
+
+All examples use a fictional sample project, **Acme Bookstore**, and a running feature request: *"Add a wishlist feature."*
+
+## Status
+
+| Stage | Name | Status |
+|---|---|---|
+| 1 | Project foundation | ⬜ Not started |
+| 2 | First working agent | ⬜ Not started |
+| 3 | Tools and structured outputs | ⬜ Not started |
+| 4 | Workflow orchestration and state | ⬜ Not started |
+| 5 | Specialized SDLC agents | ⬜ Not started |
+| 6 | Code review and QA automation | ⬜ Not started |
+| 7 | Human approval gates and security | ⬜ Not started |
+| 8 | Observability, token usage and cost tracking | ⬜ Not started |
+| 9 | Dashboard | ⬜ Not started |
+| 10 | Deployment and portfolio presentation | ⬜ Not started |
+
+Legend: ⬜ Not started · 🟨 In progress · ✅ Done
+
+Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests passing, Ruff and mypy clean, docs updated, reviewed and approved).
+
+## Key decisions
+
+| Decision | Choice | Recorded in |
+|---|---|---|
+| Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | ADR-0002 (Stage 1) |
+| Continuous integration | GitHub Actions, introduced in Stage 2 | Stage 2 |
+| Workflow state storage | SQLite (Python standard library) | ADR-0004 (Stage 4) |
+| Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
+
+---
+
+## Stage 1 — Project foundation
+
+**Objective:** A professional, working Python project skeleton with quality tooling in place before any AI code.
+
+**What we will build:**
+1. `uv` project with `pyproject.toml`, a `src/agentic_sdlc/` package layout and a lockfile.
+2. Ruff, mypy (basic level) and pytest configuration.
+3. Settings loaded from environment variables into a Pydantic model; `.env.example` with placeholders.
+4. A minimal command-line interface (standard library `argparse`) with a `check` command.
+5. `docs/architecture.md` skeleton; ADR-0001 (technology stack) and ADR-0002 (no agent framework).
+
+**Key concepts:** virtual environments, `pyproject.toml`, `src` layout, packages and modules, lockfiles, environment variables and secrets, linting vs. type checking, pytest basics.
+
+**Demonstration:** `uv run agentic-sdlc check` reports that the configuration is valid and the API key is present, without printing it. `uv run pytest`, `ruff` and `mypy` all pass.
+
+**Definition of done:** a fresh clone can be set up with documented commands in under 5 minutes; all checks pass; no secrets are in the repository.
+
+---
+
+## Stage 2 — First working agent
+
+**Objective:** Call Claude through our own clean interface, with a fake client so tests never need the network.
+
+**What we will build:**
+1. An `LLMClient` interface, with an Anthropic implementation and a `FakeLLMClient` for tests.
+2. A simple `Agent` class: a system prompt, a role and one call.
+3. A requirements agent that turns a one-line idea into user stories (plain text for now).
+4. Error handling: timeouts, retries and clear error messages.
+5. Capture token usage from every response.
+6. GitHub Actions CI: lint, type check and unit tests on every push and pull request.
+
+**Key concepts:** the Messages API, system prompts, message roles, tokens and context windows, model selection, interfaces and dependency injection, test doubles, pytest markers for opt-in integration tests, CI basics.
+
+**Demonstration:** `uv run agentic-sdlc ask "Acme Bookstore needs a wishlist feature"` prints user stories and the tokens used. Unit tests pass offline, and the CI badge is green.
+
+**Definition of done:** unit tests run with no API key; one opt-in integration test calls the real API; CI passes on a pull request.
+
+---
+
+## Stage 3 — Tools and structured outputs
+
+**Objective:** Let the agent act through safe, limited tools, and return validated, machine-readable results.
+
+**What we will build:**
+1. The fictional sample project `examples/acme-bookstore/`, copied into a disposable workspace for each run.
+2. A tool-use loop: the model requests a tool, we run it, we return the result, and we repeat until done or the iteration limit is reached.
+3. Workspace-restricted file tools (`list_files`, `read_file`, `write_file`). Every file tool is restricted to the designated workspace directory: each requested path is resolved to its real location and rejected if it falls outside the workspace. This blocks both:
+   - path traversal (for example `../../.env` or an absolute path such as `/etc/hosts`)
+   - symlink escapes (a link inside the workspace that points to a location outside it).
+4. Structured output: the requirements agent returns user stories as a validated Pydantic model, retrying once on invalid output.
+5. Hard limits: maximum loop iterations and maximum tokens per call.
+
+**Key concepts:** tool use (function calling), the agent loop, JSON Schema generated from Pydantic, output validation and retry, path traversal attacks, allowlists, why agents need termination limits.
+
+**Demonstration:** the requirements agent reads the Acme Bookstore code and writes `requirements.json` in the workspace. An attempt to read `../../.env` is blocked and logged, and so is an attempt to read through a symlink that points outside the workspace.
+
+**Definition of done:** every file tool has automated tests covering allowed paths inside the workspace, path traversal attempts and symlink escapes, and all blocked cases are rejected and logged; invalid model output is handled without crashing; ADR-0003 records the sandbox design.
+
+---
+
+## Stage 4 — Workflow orchestration and state
+
+**Objective:** Run the existing requirements agent inside a defined, persistent workflow that can recover from failure. No new agents are added in this stage.
+
+**What we will build:**
+1. An orchestrator that runs an explicit, ordered workflow around the requirements agent: intake (validate the feature request) → requirements (agent) → validate and save (check the structured output and store it as a run artifact).
+2. A `RunState` Pydantic model: run ID, current step, step outputs, status and timestamps.
+3. Persistence in SQLite (Python standard library).
+4. CLI commands: `run`, `resume <run-id>` and `runs list`.
+5. Step contracts: each step declares its input and output models, so later stages can add steps without changing existing ones.
+
+**Key concepts:** deterministic workflows vs. autonomous agents, state machines, persistence, resumability and idempotency, typed step contracts, basic SQL.
+
+**Demonstration:** start a wishlist run, stop it partway through, then resume it from the saved step. `runs list` shows the history and status of each run.
+
+**Definition of done:** an interrupted run resumes without repeating finished steps; state survives restarts; the workflow is designed so new steps can be added in Stage 5; ADR-0004 records the orchestration and storage approach.
+
+---
+
+## Stage 5 — Specialized SDLC agents
+
+**Objective:** Add focused agents, each with its own prompt and the minimum permissions it needs, and extend the workflow to use them.
+
+**What we will build:**
+1. An architecture agent: produces a design note and task list from the approved requirements (read-only tools).
+2. A coding agent: implements the tasks in the workspace (read and write tools).
+3. Extend the Stage 4 workflow: intake → requirements → architecture → coding.
+4. Prompts stored as versioned files, separate from code.
+5. Tool permissions per agent, enforced by the orchestrator.
+6. Context management: each agent receives only the inputs it needs.
+
+**Key concepts:** role specialization, prompt engineering and versioning, least privilege per agent, context window budgeting, multi-agent handoffs.
+
+**Demonstration:** idea → user stories → design → code changes in the workspace copy of Acme Bookstore, with a readable diff of what the coding agent changed.
+
+**Definition of done:** each agent is tested with the fake client; permissions are enforced (a read-only agent cannot write); the extended workflow runs end to end and still resumes correctly.
+
+---
+
+## Stage 6 — Code review and QA automation
+
+**Objective:** Automatically check the generated code, and feed problems back for correction.
+
+**What we will build:**
+1. A review agent that returns structured findings (file, line, severity, explanation).
+2. A test agent that writes pytest tests for the new feature.
+3. A `run_tests` tool: a fixed command with no shell, inside the workspace, with a timeout and a minimal, allowlisted environment that excludes API keys and platform settings. This is the first permission expansion, so it needs its own ADR.
+4. A coding ↔ review feedback loop with a maximum number of rounds.
+5. Deterministic checks (Ruff, tests) alongside LLM review.
+6. A small evaluation set of fictional tasks, with a pass-rate report.
+
+**Key concepts:** LLM-as-judge, feedback loops and termination, safe subprocess execution, deterministic vs. LLM-based checks, evaluating agent quality.
+
+**Demonstration:** a planted bug is caught by the review agent or the tests, the coding agent fixes it and the tests pass. The evaluation report shows how many sample tasks succeed.
+
+**Definition of done:** the loop always ends (success or round limit); test execution cannot run arbitrary commands; evaluation results are recorded.
+
+---
+
+## Stage 7 — Human approval gates and security
+
+**Objective:** Put a human in control of key decisions, and harden the platform against misuse and data leakage.
+
+**What we will build:**
+1. Configurable approval gates, for example after design and before accepting code changes.
+2. CLI `approve` / `reject` with comments; a rejection sends feedback to the agent for revision.
+3. An audit trail of every gate decision in the run state.
+4. Security boundary: agents and their tools never receive unrestricted access to environment variables or platform configuration.
+   - tools receive only the explicit inputs they need; they never read process environment variables or the platform settings object
+   - any subprocess started on an agent's behalf (such as `run_tests`) runs with a minimal, allowlisted environment that excludes API keys and platform settings
+   - file tools deny sensitive paths (for example `.env`, key files, credential files) by default
+   - tool results are scanned and secret-like values redacted before they are sent to the model.
+5. Secret scanning of agent outputs before they are saved.
+6. Prompt-injection test cases (for example, a fictional README telling the agent to ignore its rules).
+7. `docs/threat-model.md`: assets, threats and mitigations.
+
+**Key concepts:** human-in-the-loop patterns, data minimization, secret detection and redaction, prompt injection, threat modeling, defense in depth, audit logging.
+
+**Demonstration:** the run pauses at a gate; a rejection with feedback produces a revised design. A planted fake secret in the workspace never reaches the model (shown in logs as redacted). A planted injection attempt is contained and reported.
+
+**Definition of done:** no gated step can run without an approval record; tests verify the security boundary — a planted fake API key in the environment and a planted fake setting never appear in tool results, model context or subprocess environments; tests prove secrets are blocked or redacted on the way in and detected on the way out; injection tests pass; the threat model is documented.
+
+---
+
+## Stage 8 — Observability, token usage and cost tracking
+
+**Objective:** Make every run explainable and its cost visible, controlled and traceable to stated assumptions.
+
+**What we will build:**
+1. Structured JSON logging (standard library), with a run ID on every log line.
+2. A trace of each run: agent steps, tool calls, durations and outcomes.
+3. Token and cost accounting per call, agent and run.
+4. A versioned pricing table in configuration recording, for each model: price per input and output token, currency, source and effective date. Each run records the pricing version it used, and every cost report states it.
+5. A per-run cost budget with a hard stop.
+6. Prompt caching where it helps, with a before-and-after cost comparison.
+7. CLI `report <run-id>`.
+
+**Key concepts:** structured logging, tracing and correlation IDs, token economics, documented cost assumptions, prompt caching, cost per feature delivered.
+
+**Demonstration:** `report` shows the run timeline with tokens and cost per agent, plus the pricing version and effective date used. A run with a deliberately low budget stops cleanly. The caching comparison shows the savings.
+
+**Definition of done:** every LLM call is logged with tokens and cost; every cost figure can be traced to a dated pricing entry; the budget stop is tested; ADR-0005 records the observability and cost-tracking design.
+
+---
+
+## Stage 9 — Dashboard
+
+**Objective:** A simple local web interface to watch runs, inspect results and approve gates.
+
+**What we will build:**
+1. A small web app (framework chosen at the start of this stage via ADR; FastAPI with server-rendered templates is the leading option).
+2. Pages: run list, run detail (timeline, artifacts, diffs, costs) and pending approvals.
+3. Approve and reject actions, using the same core logic as the CLI.
+
+**Key concepts:** HTTP basics, routes and templates, separating the UI from core logic, basic web security (form protection, local-only access).
+
+**Demonstration:** open the dashboard in a browser, follow a wishlist run, review the diff and cost, and approve a gate.
+
+**Definition of done:** the dashboard adds no business logic of its own; core actions are tested; it runs locally with one command.
+
+---
+
+## Stage 10 — Deployment and portfolio presentation
+
+**Objective:** Make the project easy to run, safe to show publicly and clear to evaluate.
+
+**What we will build:**
+1. Hosting for a public demo (host chosen at the start of this stage via ADR).
+2. A Docker image, only if the chosen host or setup needs one.
+3. A public demo mode that replays recorded fictional runs: no API key, no cost and no exposed secrets.
+4. A release process: version tags and `CHANGELOG.md`.
+5. A polished README: problem, architecture diagram, capabilities, results, quickstart and a short demo recording.
+6. `docs/case-study.md`: architecture decisions, tradeoffs, metrics (evaluation pass rate, cost per run) and lessons learned.
+
+**Key concepts:** continuous delivery, deployment options and their tradeoffs, containers (if used), managing secrets in CI and hosting, semantic versioning, record-and-replay demos.
+
+**Demonstration:** a public link (or recording) shows a complete wishlist run with approvals, review, tests and cost report, all in under 5 minutes.
+
+**Definition of done:** the demo mode works without credentials; CI passes on the release; the README and case study are ready for an outside reviewer.
