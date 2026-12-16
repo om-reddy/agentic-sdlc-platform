@@ -221,3 +221,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Claude Code: personal, machine-specific settings (shared .claude/ files may be committed)
+.claude/settings.local.json
+
+# Generated local data, such as the demo SQLite database (rebuilt by the seed command)
+/data/
+
+# Downloaded build tools, such as the Tailwind CSS standalone CLI (see scripts/build_css.sh)
+/.tools/
+
+# Environment variants such as .env.local may hold secrets; only the placeholder template is shared
+.env.*
+!.env.example
+
+# Local SQLite databases saved anywhere in the project, not only under /data/
+*.sqlite3
+*.db
+
+# macOS folder metadata
+.DS_Store
