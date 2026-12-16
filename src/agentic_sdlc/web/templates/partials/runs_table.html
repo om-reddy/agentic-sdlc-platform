@@ -1,0 +1,33 @@
+{#- Runs table body, shared by the overview (recent runs) and the runs list. Expects `items`. -#}
+{% from "_macros.html" import run_status_badge, mode_badge %}
+<div class="overflow-x-auto">
+  <table class="min-w-full divide-y divide-slate-200 text-sm">
+    <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <tr>
+        <th scope="col" class="px-4 py-3">Feature</th>
+        <th scope="col" class="px-4 py-3">Status</th>
+        <th scope="col" class="px-4 py-3">Mode</th>
+        <th scope="col" class="px-4 py-3">Started</th>
+        <th scope="col" class="px-4 py-3 text-right">Duration</th>
+        <th scope="col" class="px-4 py-3 text-right">Est. cost<span class="sr-only"> (illustrative)</span></th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100 bg-white">
+      {% for item in items %}
+      <tr class="hover:bg-slate-50" data-run-row>
+        <td class="px-4 py-3">
+          <a href="/runs/{{ item.run.id }}" class="font-medium text-slate-900 hover:text-indigo-600 focus-visible:outline-2 focus-visible:outline-indigo-600">{{ item.feature_title }}</a>
+          <p class="font-mono text-xs text-slate-400">{{ item.run.id }}</p>
+        </td>
+        <td class="px-4 py-3 whitespace-nowrap">{{ run_status_badge(item.run.status) }}</td>
+        <td class="px-4 py-3 whitespace-nowrap">{{ mode_badge(item.run.execution_mode) }}</td>
+        <td class="px-4 py-3 whitespace-nowrap text-slate-600">{{ item.run.started_at | datetime }}</td>
+        <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-slate-600">
+          {% if item.duration is none %}<span class="text-sky-700">In progress</span>{% else %}{{ item.duration | duration }}{% endif %}
+        </td>
+        <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-slate-600">{{ item.run.estimated_cost_usd | usd }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
