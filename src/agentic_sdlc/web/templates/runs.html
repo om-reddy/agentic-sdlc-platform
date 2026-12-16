@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block subtitle %}
+<p class="mt-1 text-sm text-slate-500">Every workflow run, newest first. Select a run to see its stages, approvals, artifacts and activity.</p>
+{% endblock %}
+
+{% block content %}
+{#
+  The filter form works without JavaScript (a normal GET submit). With htmx it updates only
+  the results section and keeps the address bar in sync, so filtered views can be shared.
+#}
+<form action="/runs" method="get" class="card flex flex-wrap items-end gap-4 p-4"
+      hx-get="/runs" hx-target="#{{ results_target }}" hx-push-url="true" hx-trigger="change, submit">
+  <div>
+    <label for="status" class="block text-xs font-medium text-slate-600">Status</label>
+    <select id="status" name="status" class="form-control mt-1">
+      <option value="">All statuses</option>
+      {% for status in statuses %}
+      <option value="{{ status.value }}" {% if page.filters.status == status %}selected{% endif %}>{{ status | humanize }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="date_from" class="block text-xs font-medium text-slate-600">Started from</label>
+    <input id="date_from" name="date_from" type="date" class="form-control mt-1"
+           value="{{ page.filters.date_from.isoformat() if page.filters.date_from else '' }}">
+  </div>
+  <div>
+    <label for="date_to" class="block text-xs font-medium text-slate-600">Started to</label>
+    <input id="date_to" name="date_to" type="date" class="form-control mt-1"
+           value="{{ page.filters.date_to.isoformat() if page.filters.date_to else '' }}">
+  </div>
+  <div class="flex gap-2">
+    <button type="submit" class="btn-primary">Apply</button>
+    <a href="/runs" class="btn-secondary">Reset</a>
+  </div>
+  <p class="w-full text-xs text-slate-500 sm:ml-auto sm:w-auto">Dates are in UTC.</p>
+</form>
+
+<div id="{{ results_target }}" class="mt-6" aria-live="polite">
+  {% include "partials/runs_results.html" %}
+</div>
+{% endblock %}

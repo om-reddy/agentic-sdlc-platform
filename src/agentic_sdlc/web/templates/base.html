@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" class="h-full bg-slate-50">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Agentic SDLC Platform: an engineering command center for AI agents that take features from requirements to release. Demo with simulated data.">
+  <meta name="robots" content="index, follow">
+  {# htmx hardening: no injected inline styles, no eval, no executing scripts in responses. #}
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false}'>
+  <title>{{ page_title }} · Agentic SDLC Platform</title>
+  <link rel="icon" href="{{ static_url('favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ static_url('css/app.css') }}">
+  <script src="{{ static_url('vendor/htmx/htmx.min.js') }}" defer></script>
+</head>
+<body class="h-full font-sans text-slate-900 antialiased">
+  <a href="#main" class="skip-link">Skip to main content</a>
+
+  <div class="min-h-full lg:flex">
+    {# ---------- Sidebar (top bar on small screens) ---------- #}
+    <aside class="bg-slate-950 text-slate-300 lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col">
+      <div class="flex items-center gap-3 px-5 py-4 lg:py-6">
+        <div class="flex size-9 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-sky-500 text-sm font-bold text-white shadow-lg shadow-indigo-500/20" aria-hidden="true">AS</div>
+        <div class="leading-tight">
+          <p class="text-sm font-semibold text-white">Agentic SDLC</p>
+          <p class="text-xs text-slate-400">Engineering Command Center</p>
+        </div>
+      </div>
+
+      <nav aria-label="Main" class="px-3 pb-3 lg:flex-1 lg:pb-0">
+        <ul class="flex gap-1 overflow-x-auto lg:flex-col lg:overflow-visible">
+          {% for item in nav_items %}
+          <li class="shrink-0">
+            {% if item.available %}
+            <a href="{{ item.path }}"
+               class="nav-link {{ 'nav-link-active' if item.key == active_nav else '' }}"
+               {% if item.key == active_nav %}aria-current="page"{% endif %}>
+              {{ item.label }}
+            </a>
+            {% else %}
+            <span class="nav-link nav-link-disabled" aria-disabled="true">
+              {{ item.label }}
+              <span class="ml-auto rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">Soon</span>
+            </span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </nav>
+
+      <div class="hidden border-t border-slate-800 px-5 py-4 text-xs text-slate-500 lg:block">
+        <p>Data source</p>
+        <p class="mt-1 flex items-center gap-2 font-medium text-amber-300">
+          <span class="size-2 rounded-full bg-amber-400" aria-hidden="true"></span>
+          Simulated
+        </p>
+      </div>
+    </aside>
+
+    {# ---------- Main column ---------- #}
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div role="note" aria-label="Demo data notice" class="border-b border-amber-200 bg-amber-50">
+        <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm text-amber-900 sm:px-6 lg:px-8">
+          <span class="simulated-badge">Simulated</span>
+          <p class="font-medium">Demo data: synthetic runs for a fictional company.</p>
+          <p class="text-amber-800/80">Acme Bookstore is fictional. These runs illustrate the platform; they were not produced by live AI agents.</p>
+        </div>
+      </div>
+
+      <header class="border-b border-slate-200 bg-white">
+        <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-5 sm:px-6 lg:px-8">
+          <div>
+            <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">{{ page_title }}</h1>
+            {% block subtitle %}{% endblock %}
+          </div>
+          <span class="simulated-badge" title="All data shown is simulated">Simulated data</span>
+        </div>
+      </header>
+
+      <main id="main" class="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+        {% block content %}{% endblock %}
+      </main>
+
+      <footer class="border-t border-slate-200 bg-white">
+        <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:px-6 lg:px-8">
+          <p>Agentic SDLC Platform · v{{ app_version }}</p>
+          <p>All runs, people and companies shown are fictional. Read-only demo.</p>
+        </div>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

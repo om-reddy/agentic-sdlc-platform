@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "_macros.html" import kpi, section_heading %}
+
+{% block subtitle %}
+<p class="mt-1 text-sm text-slate-500">
+  Delivery performance across all workflow runs · data through {{ last_day | date }}
+  · {{ metrics.simulated_runs }} simulated, {{ metrics.live_runs }} live
+</p>
+{% endblock %}
+
+{% block content %}
+{% if metrics.total_runs == 0 %}
+<section class="card px-6 py-12 text-center">
+  <h2 class="text-lg font-semibold text-slate-900">No workflow runs yet</h2>
+  <p class="mt-2 text-sm text-slate-500">Metrics will appear here once runs are recorded.</p>
+</section>
+{% else %}
+
+{# ---------- Key metrics ---------- #}
+<section aria-labelledby="kpi-heading">
+  {{ section_heading("Key metrics", "kpi-heading") }}
+  <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+    {{ kpi("Total runs", metrics.total_runs | number,
+           (metrics.finished_runs | string) ~ " finished · " ~ (metrics.in_progress_runs | string) ~ " in progress", "total-runs") }}
+    {{ kpi("Success rate", metrics.success_rate | percent, "of finished runs succeeded", "success-rate") }}
+    {{ kpi("Avg cycle time", metrics.average_cycle_time | duration, "start to release, succeeded runs", "cycle-time") }}
+    {{ kpi("Rework rate", metrics.rework_rate | percent, "of reviewed runs repeated a stage", "rework-rate") }}
+    {{ kpi("Approvals", (metrics.approvals.approved | string) ~ " / " ~ (metrics.approvals.rejected | string),
+           "approved / rejected · " ~ (metrics.approvals.pending | string) ~ " pending", "approvals") }}
+    {{ kpi("Est. cost per run", metrics.average_cost_per_run | usd, "illustrative token pricing, not billing data", "cost-per-run") }}
+  </div>
+</section>
+
+<div class="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
+  {# ---------- 14-day activity ---------- #}
+  <section aria-labelledby="trend-heading" class="card p-5 lg:col-span-2">
+    {{ section_heading("Run activity, last 14 days", "trend-heading") }}
+    <p class="mt-1 text-xs text-slate-500">Runs by start date (UTC) and outcome.</p>
+
+    <ul class="mt-4 flex flex-wrap gap-4 text-xs text-slate-600" aria-hidden="true">
+      <li class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm bg-emerald-500"></span>Succeeded</li>
+      <li class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm bg-rose-500"></span>Failed or rejected</li>
+      <li class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm bg-sky-400"></span>In progress</li>
+    </ul>
+
+    <svg viewBox="0 0 {{ chart.width }} {{ chart.height + 24 }}" class="mt-3 h-auto w-full" role="img"
+         aria-label="Bar chart of workflow runs started per day over the last 14 days; daily figures follow in the table.">
+      <line x1="0" y1="{{ chart.height }}" x2="{{ chart.width }}" y2="{{ chart.height }}" class="stroke-slate-200" stroke-width="1"></line>
+      {% for bar in chart.bars %}
+      <g>
+        <title>{{ bar.day | date }}: {{ bar.total }} run{{ "" if bar.total == 1 else "s" }}</title>
+        <rect x="{{ bar.x }}" y="0" width="{{ bar.width }}" height="{{ chart.height }}" class="fill-transparent"></rect>
+        {% for segment in bar.segments %}
+        <rect x="{{ bar.x }}" y="{{ segment.y }}" width="{{ bar.width }}" height="{{ segment.height }}" rx="2"
+              class="{{ {'succeeded': 'fill-emerald-500', 'failed': 'fill-rose-500', 'in_progress': 'fill-sky-400'}[segment.kind] }}"></rect>
+        {% endfor %}
+        <text x="{{ bar.x + bar.width / 2 }}" y="{{ chart.height + 16 }}" text-anchor="middle" class="fill-slate-400 text-[10px]">{{ bar.day.day }}</text>
+      </g>
+      {% endfor %}
+    </svg>
+
+    <details class="mt-3 text-sm">
+      <summary class="cursor-pointer text-xs font-medium text-slate-500 hover:text-slate-700">Show daily figures</summary>
+      <table class="mt-2 w-full text-left text-xs">
+        <thead class="text-slate-500"><tr><th class="py-1">Day</th><th class="py-1 text-right">Succeeded</th><th class="py-1 text-right">Failed / rejected</th><th class="py-1 text-right">In progress</th></tr></thead>
+        <tbody class="tabular-nums text-slate-700">
+          {% for day in metrics.daily_activity %}
+          <tr class="border-t border-slate-100"><td class="py-1">{{ day.day | date }}</td><td class="py-1 text-right">{{ day.succeeded }}</td><td class="py-1 text-right">{{ day.failed }}</td><td class="py-1 text-right">{{ day.in_progress }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+  </section>
+
+  {# ---------- Status breakdown ---------- #}
+  <section aria-labelledby="status-heading" class="card p-5">
+    {{ section_heading("Status breakdown", "status-heading") }}
+    {% set fills = {"succeeded": "fill-emerald-500", "failed": "fill-rose-500", "rejected": "fill-orange-400",
+                    "running": "fill-sky-400", "awaiting_approval": "fill-violet-400"} %}
+    {% set dots = {"succeeded": "bg-emerald-500", "failed": "bg-rose-500", "rejected": "bg-orange-400",
+                   "running": "bg-sky-400", "awaiting_approval": "bg-violet-400"} %}
+    <svg viewBox="0 0 100 6" preserveAspectRatio="none" class="mt-4 h-3 w-full overflow-hidden rounded-full" aria-hidden="true">
+      <rect x="0" y="0" width="100" height="6" class="fill-slate-100"></rect>
+      {% for segment in share_segments %}
+      <rect x="{{ segment.x }}" y="0" width="{{ segment.width }}" height="6" class="{{ fills[segment.status] }}"></rect>
+      {% endfor %}
+    </svg>
+    <ul class="mt-4 divide-y divide-slate-100 text-sm" data-status-breakdown>
+      {% for share in metrics.status_breakdown %}
+      <li class="flex items-center justify-between py-2" data-status="{{ share.status.value }}">
+        <span class="flex items-center gap-2 text-slate-700">
+          <span class="size-2.5 rounded-full {{ dots[share.status.value] }}" aria-hidden="true"></span>
+          {{ share.status | humanize }}
+        </span>
+        <span class="tabular-nums text-slate-900"><span class="font-semibold">{{ share.count }}</span>
+          <span class="text-slate-400">· {{ share.share | percent }}</span></span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="mt-3 text-xs text-slate-500">Total illustrative cost: {{ metrics.total_cost | usd }}</p>
+  </section>
+</div>
+
+{# ---------- Recent runs ---------- #}
+<section aria-labelledby="recent-heading" class="card mt-8 overflow-hidden">
+  <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
+    <div class="flex items-center gap-3">
+      <h2 id="recent-heading" class="text-base font-semibold text-slate-900">Recent runs</h2>
+      <span class="simulated-badge">Simulated</span>
+    </div>
+    <a href="/runs" class="text-sm font-medium text-indigo-600 hover:text-indigo-500">View all runs →</a>
+  </div>
+  {% with items = recent_runs %}{% include "partials/runs_table.html" %}{% endwith %}
+</section>
+
+<p class="mt-6 text-xs text-slate-500">
+  All metrics are calculated from simulated runs for the fictional Acme Bookstore. Costs use
+  illustrative token prices, not real billing data.
+</p>
+{% endif %}
+{% endblock %}

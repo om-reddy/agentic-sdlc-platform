@@ -1,0 +1,43 @@
+{#- Runs table with pagination. Rendered inside runs.html, or alone for htmx filter updates. -#}
+<section class="card overflow-hidden" aria-label="Workflow runs">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
+    <p class="text-sm text-slate-600" data-results-summary>
+      {% if page.total %}
+      Showing <span class="font-medium text-slate-900">{{ page.first_index }}–{{ page.last_index }}</span>
+      of <span class="font-medium text-slate-900">{{ page.total }}</span> runs
+      {% else %}
+      No runs
+      {% endif %}
+    </p>
+    <span class="simulated-badge">Simulated</span>
+  </div>
+
+  {% if page.items %}
+  {% with items = page.items %}{% include "partials/runs_table.html" %}{% endwith %}
+  {% else %}
+  <div class="px-6 py-12 text-center" data-empty-state>
+    <p class="font-medium text-slate-900">
+      {% if page.filters.is_filtered %}No runs match these filters.{% else %}No workflow runs yet.{% endif %}
+    </p>
+    {% if page.filters.is_filtered %}
+    <a href="/runs" class="mt-3 inline-block text-sm font-medium text-indigo-600 hover:text-indigo-500">Clear filters</a>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if page.pages > 1 %}
+  <nav class="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm" aria-label="Pagination">
+    {% if page.has_previous %}
+    {% set prev_qs = page.filters.query_string(page=page.page - 1) %}
+    <a href="/runs?{{ prev_qs }}" hx-get="/runs?{{ prev_qs }}" hx-target="#{{ results_target }}" hx-push-url="true"
+       class="btn-secondary" rel="prev">← Previous</a>
+    {% else %}<span></span>{% endif %}
+    <span class="text-slate-500">Page {{ page.page }} of {{ page.pages }}</span>
+    {% if page.has_next %}
+    {% set next_qs = page.filters.query_string(page=page.page + 1) %}
+    <a href="/runs?{{ next_qs }}" hx-get="/runs?{{ next_qs }}" hx-target="#{{ results_target }}" hx-push-url="true"
+       class="btn-secondary" rel="next">Next →</a>
+    {% else %}<span></span>{% endif %}
+  </nav>
+  {% endif %}
+</section>

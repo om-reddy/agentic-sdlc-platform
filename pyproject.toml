@@ -1,0 +1,65 @@
+[project]
+name = "agentic-sdlc"
+version = "0.1.0"
+description = "AI-powered multi-agent software development lifecycle platform"
+authors = [
+    { name = "Om Prakash Reddy" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.1",
+    "jinja2>=3.1.6",
+    "pydantic>=2.14.4",
+    "uvicorn>=0.57.0",
+]
+
+[project.scripts]
+agentic-sdlc-web = "agentic_sdlc.web.server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+python-preference = "only-managed"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+# --- Ruff: linting (code problems) and formatting (consistent style) ---
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/W: style errors and warnings, F: likely bugs (unused imports, undefined names),
+# I: import ordering, B: common bug patterns, UP: modern Python syntax, SIM: simpler code.
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+
+# --- mypy: static type checking, adopted gradually (CLAUDE.md section 7) ---
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+# Teaches mypy how Pydantic models are constructed, for more accurate checks.
+plugins = ["pydantic.mypy"]
+# Basic level: check the bodies of all functions and flag stale configuration.
+# Stricter checks are enabled module by module later, each with approval.
+check_untyped_defs = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+# --- pytest: test discovery and behaviour ---
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# -ra: summarize skipped and failed tests; --strict-markers: reject unknown markers.
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: calls real external services; opt-in only (CLAUDE.md section 8)",
+]

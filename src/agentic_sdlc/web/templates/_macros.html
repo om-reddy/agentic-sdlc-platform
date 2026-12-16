@@ -1,0 +1,77 @@
+{#- Shared UI components. Colour classes are written out in full here so Tailwind finds them. -#}
+
+{% macro run_status_badge(status) -%}
+{%- set styles = {
+  "succeeded": "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  "failed": "bg-rose-50 text-rose-700 ring-rose-600/20",
+  "rejected": "bg-orange-50 text-orange-700 ring-orange-600/20",
+  "running": "bg-sky-50 text-sky-700 ring-sky-600/20",
+  "awaiting_approval": "bg-violet-50 text-violet-700 ring-violet-600/20",
+} -%}
+<span class="badge {{ styles[status.value] }}">{{ status | humanize }}</span>
+{%- endmacro %}
+
+{% macro stage_status_badge(status) -%}
+{%- set styles = {
+  "pending": "bg-slate-50 text-slate-600 ring-slate-500/20",
+  "skipped": "bg-slate-50 text-slate-400 ring-slate-400/20",
+  "running": "bg-sky-50 text-sky-700 ring-sky-600/20",
+  "succeeded": "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  "failed": "bg-rose-50 text-rose-700 ring-rose-600/20",
+} -%}
+<span class="badge {{ styles[status.value] }}">{{ status | humanize }}</span>
+{%- endmacro %}
+
+{% macro stage_dot_class(status) -%}
+{%- set styles = {
+  "pending": "bg-white ring-slate-300",
+  "skipped": "bg-slate-100 ring-slate-200",
+  "running": "bg-sky-500 ring-sky-200 animate-pulse",
+  "succeeded": "bg-emerald-500 ring-emerald-100",
+  "failed": "bg-rose-500 ring-rose-100",
+} -%}
+{{ styles[status.value] }}
+{%- endmacro %}
+
+{% macro mode_badge(mode) -%}
+{%- if mode.value == "simulated" -%}
+<span class="simulated-badge">Simulated</span>
+{%- else -%}
+<span class="badge bg-emerald-50 text-emerald-700 ring-emerald-600/20">Live</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro approval_badge(outcome) -%}
+{%- if outcome.value == "approved" -%}
+<span class="badge bg-emerald-50 text-emerald-700 ring-emerald-600/20">Approved</span>
+{%- else -%}
+<span class="badge bg-rose-50 text-rose-700 ring-rose-600/20">Rejected</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro event_badge(event_type) -%}
+{%- set styles = {
+  "started": "bg-slate-50 text-slate-600 ring-slate-500/20",
+  "tool_call": "bg-indigo-50 text-indigo-700 ring-indigo-600/20",
+  "completed": "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  "failed": "bg-rose-50 text-rose-700 ring-rose-600/20",
+  "rework_requested": "bg-amber-50 text-amber-800 ring-amber-600/20",
+  "approval_requested": "bg-violet-50 text-violet-700 ring-violet-600/20",
+} -%}
+<span class="badge {{ styles[event_type.value] }}">{{ event_type | humanize }}</span>
+{%- endmacro %}
+
+{% macro kpi(label, value, note, testid) -%}
+<div class="card p-5" data-kpi="{{ testid }}">
+  <p class="text-sm font-medium text-slate-500">{{ label }}</p>
+  <p class="mt-2 text-3xl font-semibold tracking-tight tabular-nums text-slate-900">{{ value }}</p>
+  <p class="mt-1 text-xs text-slate-500">{{ note }}</p>
+</div>
+{%- endmacro %}
+
+{% macro section_heading(title, id, simulated=true) -%}
+<div class="flex flex-wrap items-center justify-between gap-2">
+  <h2 id="{{ id }}" class="text-base font-semibold text-slate-900">{{ title }}</h2>
+  {% if simulated %}<span class="simulated-badge">Simulated</span>{% endif %}
+</div>
+{%- endmacro %}
