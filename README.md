@@ -7,9 +7,13 @@ specialized agents take a feature request through requirements, design, code, re
 and release, with human approval at key decisions and full visibility into every step, token
 and cost.
 
-> **Current status:** the read-only dashboard is implemented and runs on **deterministic
-> synthetic data** for Acme Bookstore, a fictional company. **Live AI agents are not
-> implemented yet**; they are the next stages of the [roadmap](docs/roadmap.md).
+> **Live demo:** <https://agentic-sdlc-platform-abjd.onrender.com/>, a read-only dashboard
+> with no sign-in. It runs on a free hosting plan, so the first visit after a quiet period
+> can take about a minute while the service starts ([details](#deployment)).
+>
+> **Current status:** the read-only dashboard is implemented and deployed, and runs on
+> **deterministic synthetic data** for Acme Bookstore, a fictional company. **Live AI agents
+> are not implemented yet**; they are the next stages of the [roadmap](docs/roadmap.md).
 
 ## Contents
 
@@ -182,10 +186,15 @@ each third-party action to a full commit SHA.
 
 ## Deployment
 
-> **Status: not yet deployed.** The repository contains a ready-to-use Render configuration;
-> the public URL will be added here after the first successful deployment.
+> **Status: deployed.** The public demo is live at
+> <https://agentic-sdlc-platform-abjd.onrender.com/> (first deployed 2026-12-17).
 
-The public demo is designed to run on a **Render Free web service**, described by
+**What the demo is:** the same read-only dashboard you get locally, showing deterministic
+synthetic data for the fictional Acme Bookstore. It needs no sign-in and no API key, accepts
+only read requests, and stores nothing between restarts. No AI agents run behind it: every
+run, agent event, artifact and cost is simulated, and every page says so.
+
+The demo runs on a **Render Free web service**, described by
 [`render.yaml`](render.yaml) ([ADR-0007](docs/adr/0007-render-free-web-service-deployment.md)):
 
 ```mermaid
@@ -225,10 +234,14 @@ uses the full development environment. The environment variables:
 - **Ephemeral storage:** the SQLite database is created at startup and filled with fresh
   synthetic data. Every deploy or restart starts from an empty filesystem and regenerates the
   same data, dated relative to that day. Nothing needs to be preserved.
-- **Cold starts:** Render spins a Free service down after 15 minutes without traffic. The next
-  visit starts it again, which takes about a minute.
-- **HTTPS:** Render terminates TLS and redirects HTTP to HTTPS. The application adds a
-  `Strict-Transport-Security` header to responses it serves over HTTPS.
+- **Cold starts:** Render spins a Free service down after 15 minutes without incoming traffic.
+  The next visit starts it again: that first request can take about a minute, and later
+  requests are fast until the service is idle again. The restart also regenerates the demo
+  data. This is a limit of the free plan, not an error; a paid instance type would remove
+  it.
+- **HTTPS:** Render terminates TLS and redirects HTTP to HTTPS (`301`). The application adds
+  `Strict-Transport-Security: max-age=31536000` to responses it serves over HTTPS; this was
+  verified on the live service after the first deployment.
 
 **To reproduce the deployment:**
 
@@ -294,7 +307,7 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 | Demo dashboard (Stage 1B): overview, runs, run details, agents, workflow, artifacts, about | Implemented |
 | Documentation: README, architecture, ADRs | Implemented |
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
-| Public deployment (Render) | Configuration ready; not yet deployed |
+| Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
 | Live agents: LLM client, tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 2–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 

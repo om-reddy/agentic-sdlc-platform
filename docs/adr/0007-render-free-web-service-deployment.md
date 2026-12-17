@@ -1,6 +1,6 @@
 # ADR-0007: Public demo on a Render Free web service
 
-- **Status:** Proposed (accepted once the first deployment succeeds)
+- **Status:** Accepted (the first deployment succeeded; see [Outcome](#outcome))
 - **Date:** 2026-12-17
 
 ## Context
@@ -52,11 +52,11 @@ repository root.
 - **Proxy headers:** no extra configuration. Render sets `FORWARDED_ALLOW_IPS=*` for Python
   services, so uvicorn trusts the forwarded headers from Render's proxy. When the proxy
   supplies `X-Forwarded-Proto: https`, uvicorn recognizes the request scheme as `https` and
-  the security middleware adds HSTS. Render does not document this header, so it is verified
-  after the first deployment; without it, HSTS is simply not sent and Render's HTTP-to-HTTPS
-  redirect still applies. The application is reachable only through that proxy, uses the
-  forwarded scheme only to decide whether to send HSTS, and does not rely on forwarded client
-  addresses.
+  the security middleware adds HSTS. Render does not document this header, so it was to be
+  verified after the first deployment (it was; see [Outcome](#outcome)); without it, HSTS
+  would simply not be sent and Render's HTTP-to-HTTPS redirect would still apply. The
+  application is reachable only through that proxy, uses the forwarded scheme only to decide
+  whether to send HSTS, and does not rely on forwarded client addresses.
 
 ## Alternatives considered
 
@@ -77,7 +77,7 @@ repository root.
 - Render may restart a Free service at any time; this is harmless because nothing is stored.
 - Free services count against the workspace's monthly instance hours and build minutes.
 - Whether Render sends `X-Forwarded-Proto` (and so whether HSTS is sent) is not documented;
-  it is verified after the first deployment.
+  the first deployment confirmed that it does (see [Outcome](#outcome)).
 - One-time migration for services created from the earlier Blueprint: Render keeps existing
   environment variables when they are removed from `render.yaml` ("Render preserves existing
   environment variables, even if you omit them from the Blueprint file",
@@ -85,3 +85,18 @@ repository root.
   `UV_PYTHON_PREFERENCE=only-system` keeps that variable, and its builds keep failing, until
   it is deleted manually from the service's Environment settings in the Render Dashboard.
   Services created from the current `render.yaml` never have it.
+
+## Outcome
+
+Accepted on 2026-12-17, after the first successful deployment from this Blueprint (the build
+fix in PR #7 included). The service is live at
+<https://agentic-sdlc-platform-abjd.onrender.com/>. Verified on the live service:
+
+- `GET /healthz` returns `{"status":"ok","version":"0.1.0"}`.
+- Plain HTTP requests receive a `301` redirect to the HTTPS URL from Render's proxy.
+- HTTPS responses carry `Strict-Transport-Security: max-age=31536000`, along with the
+  Content-Security-Policy and the other security headers. Because the application sends
+  HSTS only when it sees the request scheme as `https`, this confirms that Render supplies
+  the forwarded scheme and that no extra proxy configuration is needed.
+- The deployed About page still states that all data is synthetic and that no AI agents are
+  running behind the dashboard.
