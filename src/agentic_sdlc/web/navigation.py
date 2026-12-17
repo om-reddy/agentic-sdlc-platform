@@ -19,5 +19,5 @@ NAV_ITEMS: tuple[NavItem, ...] = (
     NavItem("agents", "Agents", "/agents", available=True),
     NavItem("workflow", "Workflow", "/workflow", available=True),
     NavItem("artifacts", "Artifacts", "/artifacts", available=True),
-    NavItem("about", "About", "/about", available=False),
+    NavItem("about", "About", "/about", available=True),
 )

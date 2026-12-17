@@ -1,2 +1,235 @@
-# agentic-sdlc-platform
-AI-powered multi-agent software development lifecycle platform
+# Agentic SDLC Platform
+
+An engineering command center for AI-assisted software delivery: a platform in which
+specialized agents take a feature request through requirements, design, code, review, test
+and release, with human approval at key decisions and full visibility into every step, token
+and cost.
+
+> **Current status:** the read-only dashboard is implemented and runs on **deterministic
+> synthetic data** for Acme Bookstore, a fictional company. **Live AI agents are not
+> implemented yet**; they are the next stages of the [roadmap](docs/roadmap.md).
+
+## Contents
+
+- [Problem and vision](#problem-and-vision)
+- [What is implemented](#what-is-implemented)
+- [Screenshots](#screenshots)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Getting started](#getting-started)
+- [Quality checks](#quality-checks)
+- [Demo data and limitations](#demo-data-and-limitations)
+- [Security and design principles](#security-and-design-principles)
+- [Status and roadmap](#status-and-roadmap)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Problem and vision
+
+AI coding agents can produce requirements, designs, code and tests, but using them in a real
+delivery process raises engineering questions: Which agent did what, and why? Where does work
+get stuck or repeated? Which changes did a human approve? What did each feature cost? Can
+agents be prevented from touching anything outside their task?
+
+This project explores those questions by building a multi-agent SDLC platform with:
+
+- a fixed, auditable **seven-stage workflow**: Intake → Requirements → Design → Code →
+  Review → Test → Release
+- **specialized agents** with least-privilege tools, and **human approval gates** for
+  high-risk decisions
+- **observability**: every agent step, tool call, token count and estimated cost recorded
+- a **dashboard** that makes delivery performance and agent behaviour visible.
+
+The dashboard was built first, on synthetic data that uses the same domain model and database
+schema that live runs will use ([ADR-0006](docs/adr/0006-dashboard-first-sequence.md)).
+
+## What is implemented
+
+| Page | What it shows |
+|---|---|
+| **Overview** | Total runs, success rate, average cycle time, rework rate, approval outcomes, estimated cost per run, 14-day activity chart, status breakdown and recent runs |
+| **Runs** | All workflow runs with status and date filters and pagination |
+| **Run details** | Feature request, run summary, SDLC stage timeline with attempts and rework, human approval decisions, artifacts, agent event log, token usage and illustrative cost |
+| **Agent activity** | Per-agent responsibility, executions, success rate, average duration, tokens, rework and recent activity, filterable by agent and status |
+| **Workflow** | Interactive seven-stage pipeline with status counts, stage success rates, average durations, rework, runs reaching each stage, and per-stage drill-down |
+| **Artifacts** | Requirements, designs, code diffs, review reports, test reports and release notes, filterable by type and run, with a full-content viewer |
+| **About** | Project purpose, workflow, architecture, and implemented versus planned capabilities |
+
+All metrics are calculated from the database by tested service functions; none are
+hardcoded. Every page labels its data as simulated.
+
+## Screenshots
+
+Screenshots are not included yet. To add them, run the dashboard locally (see
+[Getting started](#getting-started)), capture the Overview, Workflow, Run details and
+Artifact viewer pages, commit the images to the repository and reference them in this
+section.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    browser["Browser"] -->|"GET only"| web["Web layer<br/>FastAPI routes, Jinja2 templates,<br/>security headers"]
+    web --> services["Service layer<br/>metrics and page data"]
+    services --> repo["Repository<br/>all SQL"]
+    web -->|"read-only connection"| repo
+    repo --> db[("SQLite")]
+    seed["Synthetic data generator"] -->|"at startup"| repo
+    agents["Orchestrator and agents<br/>(planned)"] -.->|"live runs"| repo
+```
+
+- **Domain** (`agentic_sdlc.domain`): immutable Pydantic models shared by every layer. Each
+  record carries an `execution_mode` of `simulated` or `live`.
+- **Storage** (`agentic_sdlc.storage`): SQLite schema and `WorkflowRepository`, the only
+  module that contains SQL.
+- **Services** (`agentic_sdlc.services`): metrics and page data as testable functions.
+- **Web** (`agentic_sdlc.web`): routes, templates, security headers and static assets; no SQL
+  and no business rules.
+- **Demo** (`agentic_sdlc.demo`): deterministic synthetic data for Acme Bookstore.
+
+See [docs/architecture.md](docs/architecture.md) for layers, request flow, database design,
+page data sources and the security model.
+
+## Technology stack
+
+| Concern | Choice |
+|---|---|
+| Language | Python 3.12 |
+| Environment and dependencies | [uv](https://docs.astral.sh/uv/), with a committed lockfile |
+| Web | FastAPI, uvicorn, Jinja2 (server-rendered) |
+| Interactivity | htmx 2.0.11, vendored locally |
+| Styling | Tailwind CSS v4 (standalone CLI, no Node.js) and inline SVG charts |
+| Data | SQLite (standard library) and Pydantic v2 |
+| Quality | pytest, Ruff, mypy |
+| LLM provider (planned) | Anthropic Python SDK behind a provider-neutral client interface |
+
+The reasons for each choice are recorded in [ADR-0001](docs/adr/0001-python-application-stack.md).
+
+## Getting started
+
+**Prerequisites:** [git](https://git-scm.com/) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+uv installs the correct Python version (3.12) automatically. No API key is needed.
+
+```bash
+git clone https://github.com/om-reddy/agentic-sdlc-platform.git
+cd agentic-sdlc-platform
+uv sync                  # create .venv and install the locked dependencies
+uv run agentic-sdlc-web  # start the dashboard
+```
+
+Open <http://127.0.0.1:8000>. On startup the application creates `data/demo.sqlite3` and
+fills it with fresh synthetic data dated relative to today.
+
+### Configuration
+
+All settings are optional environment variables. None are secrets.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AGENTIC_SDLC_DB_PATH` | `data/demo.sqlite3` | SQLite database file |
+| `AGENTIC_SDLC_SEED_DEMO` | `true` | Replace simulated data at startup |
+| `AGENTIC_SDLC_DEMO_DATE` | today (UTC) | Fixed reference date for the demo data, `YYYY-MM-DD` |
+| `HOST` | `127.0.0.1` | Network interface to listen on |
+| `PORT` | `8000` | Port to listen on |
+
+### Development
+
+```bash
+# Auto-reload on code changes
+uv run uvicorn agentic_sdlc.web.app:create_app --factory --reload
+
+# Seed a database file without starting the server (optional; the app seeds at startup)
+uv run python -m agentic_sdlc.demo.seed --db data/demo.sqlite3
+
+# Rebuild the CSS after changing templates or styles (macOS and Linux)
+scripts/build_css.sh
+```
+
+`scripts/build_css.sh` downloads a pinned Tailwind CSS standalone binary into `.tools/`
+(ignored by git), verifies its checksum and writes the minified stylesheet that is committed
+to the repository. See [src/agentic_sdlc/web/styles/README.md](src/agentic_sdlc/web/styles/README.md).
+
+## Quality checks
+
+```bash
+uv run pytest              # tests: offline, no network or API key needed
+uv run ruff format --check # formatting
+uv run ruff check          # linting
+uv run mypy                # type checking
+```
+
+The tests cover domain validation, the repository, the synthetic data generator, every
+metric (against hand-built data and against known values from the default demo data), every
+page, input validation, security headers, read-only behaviour and escaping of untrusted
+artifact content.
+
+## Demo data and limitations
+
+- **Synthetic:** all runs, agent events, approvals, artifacts and metrics are generated for
+  **Acme Bookstore, a fictional company**. Feature requests, people and results are invented.
+- **Deterministic:** a fixed random seed produces the same 32 runs over the 30 days before the
+  reference date: succeeded runs (some with a review-and-rework loop), runs that failed
+  testing, runs rejected at design approval, one running and one awaiting approval
+  ([ADR-0005](docs/adr/0005-deterministic-synthetic-data.md)).
+- **Illustrative costs:** token counts are simulated, and costs use illustrative prices of
+  $3 per million input tokens and $15 per million output tokens. They are not billing data.
+- **No live agents:** nothing on the dashboard is produced by an AI model yet.
+- **Read-only:** approvals are displayed, not actionable.
+- **Demo scale:** metrics are aggregated in Python, which suits the demo dataset; larger
+  live datasets will need SQL aggregation and additional indexes.
+
+## Security and design principles
+
+- **Read-only by construction:** only `GET` routes; every request uses a read-only database
+  connection; write methods return `405`.
+- **No secrets:** the demo needs no API key or credentials.
+- **Strict Content-Security-Policy:** scripts and styles only from the application itself; no
+  inline scripts or styles, no third-party CDNs, no `eval`; framing denied. Additional
+  security headers on every response.
+- **Untrusted content is escaped:** artifact content (which will come from LLMs) is shown as
+  plain text and never rendered as HTML or Markdown.
+- **Validated input:** filters and IDs are validated; errors return generic pages without
+  internal details.
+- **Clear boundaries:** domain, storage, services and web are separate, independently tested
+  modules; all SQL is in one repository class with parameterized queries.
+- **Simulated and live share one model:** the dashboard is built on the data model that live
+  runs will use, so it is not a mock-up.
+- **Supply chain:** dependencies pinned in `uv.lock`; htmx vendored with its license and
+  checksum; the Tailwind binary verified against its published checksum.
+
+Planned agent-side controls (workspace-restricted tools, least privilege per agent, secret
+redaction, prompt-injection tests, human approval gates and cost budgets) are described in the
+[roadmap](docs/roadmap.md).
+
+## Status and roadmap
+
+| Area | Status |
+|---|---|
+| Project foundation: tooling, package layout, ADRs | In progress (CLI and API-key settings deferred to live agents) |
+| Demo dashboard (Stage 1B): overview, runs, run details, agents, workflow, artifacts, about | Implemented |
+| Documentation | In progress |
+| Continuous integration | Planned |
+| Public deployment | Planned |
+| Live agents: LLM client, tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 2–8) |
+| Dashboard approval actions | Planned (roadmap Stage 9) |
+
+The full plan, with objectives and definitions of done for each stage, is in
+[docs/roadmap.md](docs/roadmap.md).
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Architecture Decision Records](docs/adr/README.md)
+- [Roadmap](docs/roadmap.md)
+- [Vendored htmx](src/agentic_sdlc/web/static/vendor/htmx/README.md)
+
+## License
+
+This project is released under the [MIT License](LICENSE): you may use, copy, modify, merge,
+publish, distribute, sublicense and sell copies of it, provided the copyright notice and
+permission notice are included. It is provided without warranty.
+
+Third-party components keep their own licenses: the vendored htmx library is distributed under
+its [0BSD license](src/agentic_sdlc/web/static/vendor/htmx/LICENSE), and the generated
+stylesheet includes the Tailwind CSS MIT notice. Python dependencies are installed separately
+and are not part of this repository.

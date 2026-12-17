@@ -1,0 +1,18 @@
+# Architecture Decision Records
+
+Each significant architectural decision is recorded as a short ADR: the context, the
+decision, the alternatives considered and the consequences. ADRs are not edited after they
+are accepted; a later decision that changes one supersedes it with a new record.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-python-application-stack.md) | Python application stack | Accepted |
+| [0002](0002-sqlite-with-repository-layer.md) | SQLite storage behind a repository layer | Accepted |
+| [0003](0003-pydantic-domain-models.md) | Pydantic domain models shared by simulated and live runs | Accepted |
+| [0004](0004-read-only-dashboard-security.md) | Read-only public dashboard and its security posture | Accepted |
+| [0005](0005-deterministic-synthetic-data.md) | Deterministic synthetic demo data | Accepted |
+| [0006](0006-dashboard-first-sequence.md) | Dashboard-first implementation sequence | Accepted |
+
+Decisions planned in [the roadmap](../roadmap.md), such as the agent framework choice, the
+agent workspace sandbox and the observability design, will receive the next free numbers
+when they are made.
