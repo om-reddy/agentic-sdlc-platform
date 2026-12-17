@@ -1,6 +1,6 @@
 # ADR-0008: Provider-neutral LLM client on the Anthropic SDK, without an agent framework
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 
 ## Context

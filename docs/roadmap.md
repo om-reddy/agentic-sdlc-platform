@@ -10,7 +10,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
-| 2 | First working agent | ⬜ Not started | No live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
+| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency added; no live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
@@ -50,7 +50,7 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 | Public dashboard | Read-only, strict security headers, untrusted content escaped | [ADR-0004](adr/0004-read-only-dashboard-security.md) |
 | Demo data | Deterministic synthetic data for a fictional company | [ADR-0005](adr/0005-deterministic-synthetic-data.md) |
 | Implementation order | Dashboard first (Stage 1B), then live agents | [ADR-0006](adr/0006-dashboard-first-sequence.md) |
-| Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | Planned ADR (with Stage 2) |
+| Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | [ADR-0008](adr/0008-llm-client-without-agent-framework.md) |
 | Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Public demo hosting | Render Free web service, native Python runtime, deployed from `main` after CI passes | [ADR-0007](adr/0007-render-free-web-service-deployment.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
@@ -75,7 +75,7 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 **Definition of done:** a fresh clone can be set up with documented commands in under 5 minutes; all checks pass; no secrets are in the repository.
 
 **Progress:** items 1 and 2 are done. Item 5 is mostly done: `docs/architecture.md` and
-ADR-0001 exist; the agent framework ADR will be written with Stage 2. Item 3 is partly
+ADR-0001 exist; the agent framework decision is recorded in ADR-0008. Item 3 is partly
 done (web settings are read from environment variables into a Pydantic model). The `check`
 command, `.env.example` and API-key settings are deferred until live agent integration,
 because the demo needs no secrets.
@@ -131,6 +131,12 @@ mypy pass; no page implies that live agents are running.
 **Demonstration:** `uv run agentic-sdlc ask "Acme Bookstore needs a wishlist feature"` prints user stories and the tokens used. Unit tests pass offline, and the CI badge is green.
 
 **Definition of done:** unit tests run with no API key; one opt-in integration test calls the real API; CI passes on a pull request.
+
+**Progress:** the design is recorded in
+[ADR-0008](adr/0008-llm-client-without-agent-framework.md) (Accepted). Step 1 added the official
+Anthropic Python SDK (`anthropic>=2.22,<3`) as a runtime dependency and `httpx2` as a
+development dependency, with an offline smoke test that sends one Messages API request to a
+mock HTTP transport. No agent code or real API call exists yet; items 1 to 5 remain.
 
 ---
 
