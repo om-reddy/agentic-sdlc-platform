@@ -193,16 +193,16 @@ Simulated and live runs share the same domain models, tables, queries and pages
   need SQL aggregates and additional indexes.
 - The agent that produced an artifact is inferred from the stage execution, because
   artifacts do not store it.
-- Continuous integration and public deployment are not set up yet.
+- Public deployment is not set up yet. Continuous integration (GitHub Actions) runs the
+  quality checks and a dependency audit, but does not deploy.
 
 ## Future evolution
 
 Following the [roadmap](roadmap.md):
 
-1. Continuous integration (lint, type check, tests) on every pull request.
-2. A first live agent behind a provider-neutral LLM client with a fake client for tests.
-3. Workspace-restricted tools, structured outputs and a persistent orchestrator writing
+1. A first live agent behind a provider-neutral LLM client with a fake client for tests.
+2. Workspace-restricted tools, structured outputs and a persistent orchestrator writing
    `live` records.
-4. Specialized agents, automated review and testing, human approval gates, observability
+3. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
-5. Approval actions in the dashboard, with authentication, and a public deployment.
+4. Approval actions in the dashboard, with authentication, and a public deployment.
