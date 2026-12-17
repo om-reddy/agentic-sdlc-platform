@@ -81,13 +81,19 @@ class ShareSegment:
     width: float
 
 
-def share_bar(shares: Sequence[StatusShare]) -> tuple[ShareSegment, ...]:
-    """Horizontal stacked bar on a 0-100 scale; statuses with no runs are omitted."""
+def stacked_segments(counts: Sequence[tuple[str, int]]) -> tuple[ShareSegment, ...]:
+    """Horizontal stacked bar on a 0-100 scale from (kind, count) pairs; zero counts omitted."""
+    total = sum(count for _, count in counts)
     segments = []
     x = 0.0
-    for share in shares:
-        if share.count:
-            width = share.share * 100
-            segments.append(ShareSegment(share.status.value, round(x, 3), round(width, 3)))
+    for kind, count in counts:
+        if count and total:
+            width = count / total * 100
+            segments.append(ShareSegment(kind, round(x, 3), round(width, 3)))
             x += width
     return tuple(segments)
+
+
+def share_bar(shares: Sequence[StatusShare]) -> tuple[ShareSegment, ...]:
+    """Run-status shares as a horizontal stacked bar on a 0-100 scale."""
+    return stacked_segments([(share.status.value, share.count) for share in shares])

@@ -6,8 +6,10 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from starlette.responses import HTMLResponse
 
 from agentic_sdlc.domain.models import RunStatus
+from agentic_sdlc.services.listing import ID_MAX_LENGTH, ID_PATTERN
 from agentic_sdlc.services.runs import RunFilters, load_run_view, load_runs_page
 from agentic_sdlc.web.dependencies import Repository
+from agentic_sdlc.web.htmx import is_partial_request, vary_on_htmx
 from agentic_sdlc.web.templating import render
 
 router = APIRouter()
@@ -15,20 +17,7 @@ router = APIRouter()
 RESULTS_TARGET = "runs-results"
 """HTML id of the runs table container that HTMX replaces when filters change."""
 
-RunId = Annotated[str, Path(max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
-
-
-def _is_results_request(request: Request) -> bool:
-    """True for an HTMX request that only needs the results section, not the full page.
-
-    History-restore requests (browser back button) always get the full page.
-    """
-    headers = request.headers
-    return (
-        headers.get("HX-Request") == "true"
-        and headers.get("HX-History-Restore-Request") != "true"
-        and headers.get("HX-Target") == RESULTS_TARGET
-    )
+RunId = Annotated[str, Path(max_length=ID_MAX_LENGTH, pattern=ID_PATTERN)]
 
 
 @router.get("/runs", response_class=HTMLResponse)
@@ -37,7 +26,8 @@ def runs_list(
 ) -> HTMLResponse:
     """All workflow runs, newest first, with status and date filters and pagination."""
     page = load_runs_page(repo, filters)
-    template = "partials/runs_results.html" if _is_results_request(request) else "runs.html"
+    partial = is_partial_request(request, RESULTS_TARGET)
+    template = "partials/runs_results.html" if partial else "runs.html"
     response = render(
         request,
         template,
@@ -49,10 +39,7 @@ def runs_list(
             "results_target": RESULTS_TARGET,
         },
     )
-    # The same URL returns a full page or a fragment depending on this header, so caches
-    # must keep the two apart.
-    response.headers["Vary"] = "HX-Request"
-    return response
+    return vary_on_htmx(response)
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)

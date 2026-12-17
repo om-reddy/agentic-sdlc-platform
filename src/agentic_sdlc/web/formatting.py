@@ -7,6 +7,9 @@ an em dash, which templates use for "not available".
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
+from agentic_sdlc.domain.models import AgentRole, Stage
+from agentic_sdlc.services.agents import agent_name
+
 MISSING = "—"
 
 
@@ -69,6 +72,27 @@ def humanize(value: str | StrEnum) -> str:
     return text[:1].upper() + text[1:]
 
 
+STAGE_LABELS: dict[Stage, str] = {
+    Stage.INTAKE: "Intake",
+    Stage.REQUIREMENTS: "Requirements",
+    Stage.DESIGN: "Design",
+    Stage.CODING: "Code",
+    Stage.REVIEW: "Review",
+    Stage.TESTING: "Test",
+    Stage.RELEASE: "Release",
+}
+
+
+def stage_label(stage: Stage) -> str:
+    """Short display name of an SDLC stage: ``coding`` -> ``Code``."""
+    return STAGE_LABELS[stage]
+
+
+def format_agent(role: AgentRole) -> str:
+    """Display name of an agent: ``coding_agent`` -> ``Coding Agent``."""
+    return agent_name(role)
+
+
 FILTERS = {
     "duration": format_duration,
     "usd": format_usd,
@@ -78,4 +102,6 @@ FILTERS = {
     "time": format_time,
     "date": format_date,
     "humanize": humanize,
+    "stage_label": stage_label,
+    "agent": format_agent,
 }

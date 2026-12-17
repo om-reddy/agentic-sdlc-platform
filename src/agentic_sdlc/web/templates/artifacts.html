@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block subtitle %}
+<p class="mt-1 text-sm text-slate-500">Requirements, designs, code changes, reviews, test reports and release notes produced by agents. Select an artifact to read it in full.</p>
+{% endblock %}
+
+{% block content %}
+<form action="/artifacts" method="get" class="card flex flex-wrap items-end gap-4 p-4"
+      hx-get="/artifacts" hx-target="#{{ results_target }}" hx-push-url="true" hx-trigger="change, submit">
+  <div>
+    <label for="type" class="block text-xs font-medium text-slate-600">Artifact type</label>
+    <select id="type" name="type" class="form-control mt-1">
+      <option value="">All types</option>
+      {% for t in artifact_types %}
+      <option value="{{ t.value }}" {% if page.filters.type == t %}selected{% endif %}>{{ t | humanize }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% if page.filters.run %}
+  {# Keeps the run filter when the type changes; shown as a removable chip. #}
+  <input type="hidden" name="run" value="{{ page.filters.run }}">
+  {% set without_run = page.filters.query_string(page=1, exclude=["run"]) %}
+  <div data-run-filter>
+    <p class="block text-xs font-medium text-slate-600">Run</p>
+    <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-indigo-50 py-1 pr-1 pl-3 text-sm text-indigo-700 ring-1 ring-indigo-600/20 ring-inset">
+      <a href="/runs/{{ page.filters.run }}" class="font-mono font-medium hover:underline" title="Open this run">{{ page.filters.run }}</a>
+      <a href="/artifacts{{ '?' ~ without_run if without_run else '' }}" data-remove-run-filter
+         class="inline-flex size-5 items-center justify-center rounded-full text-indigo-500 hover:bg-indigo-100 hover:text-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600"
+         aria-label="Remove run filter {{ page.filters.run }}" title="Remove run filter">
+        <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
+      </a>
+    </span>
+  </div>
+  {% endif %}
+  <div class="flex gap-2">
+    <button type="submit" class="btn-primary">Apply</button>
+    <a href="/artifacts" class="btn-secondary">Reset</a>
+  </div>
+</form>
+
+<div id="{{ results_target }}" class="mt-6" aria-live="polite">
+  {% include "partials/artifacts_results.html" %}
+</div>
+{% endblock %}

@@ -47,7 +47,7 @@
   <ol class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7" data-stage-progress>
     {% for item in view.progress %}
     <li class="rounded-lg border border-slate-200 p-3" data-stage="{{ item.stage.value }}">
-      <p class="text-xs font-medium uppercase tracking-wide text-slate-500">{{ loop.index }}. {{ item.stage | humanize }}</p>
+      <p class="text-xs font-medium uppercase tracking-wide text-slate-500">{{ loop.index }}. {{ item.stage | stage_label }}</p>
       <div class="mt-2">{{ stage_status_badge(item.status) }}</div>
       {% if item.attempts > 1 %}<p class="mt-1 text-xs text-amber-700">{{ item.attempts }} attempts</p>{% endif %}
     </li>
@@ -66,7 +66,7 @@
         <span class="relative mt-1 size-3.5 shrink-0 rounded-full ring-4 {{ stage_dot_class(stage.status) }}" aria-hidden="true"></span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
-            <p class="font-medium text-slate-900">{{ stage.stage | humanize }}</p>
+            <p class="font-medium text-slate-900">{{ stage.stage | stage_label }}</p>
             {{ stage_status_badge(stage.status) }}
             {% if stage.attempt > 1 %}<span class="badge bg-amber-50 text-amber-800 ring-amber-600/20">Attempt {{ stage.attempt }} · rework</span>{% endif %}
           </div>
@@ -90,7 +90,7 @@
         {% for approval in detail.approvals %}
         <li class="rounded-lg border border-slate-200 p-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-sm font-medium text-slate-900">{{ approval.stage | humanize }} gate</p>
+            <p class="text-sm font-medium text-slate-900">{{ approval.stage | stage_label }} gate</p>
             {{ approval_badge(approval.outcome) }}
           </div>
           <p class="mt-1 text-xs text-slate-500">{{ approval.reviewer }} · {{ approval.decided_at | datetime }}</p>
@@ -103,7 +103,7 @@
       {% endif %}
     </section>
 
-    {# ---------- Artifacts (the full viewer arrives with the Artifacts page) ---------- #}
+    {# ---------- Artifacts: quick preview here, full view in the Artifact Viewer ---------- #}
     <section aria-labelledby="artifacts-heading" class="card p-5">
       {{ section_heading("Artifacts", "artifacts-heading") }}
       {% if detail.artifacts %}
@@ -116,10 +116,12 @@
               <span class="text-xs text-slate-500">{{ artifact.artifact_type | humanize }}</span>
             </summary>
             <pre class="max-h-80 overflow-auto border-t border-slate-200 bg-slate-950 p-3 text-xs leading-5 text-slate-100">{{ artifact.content }}</pre>
+            <a href="/artifacts/{{ artifact.id }}" class="block border-t border-slate-200 px-3 py-2 text-xs font-medium text-indigo-600 hover:text-indigo-500">Open in Artifact Viewer →</a>
           </details>
         </li>
         {% endfor %}
       </ul>
+      <a href="/artifacts?run={{ run.id }}" class="mt-3 inline-block text-xs font-medium text-indigo-600 hover:text-indigo-500">View this run's artifacts in the viewer →</a>
       {% else %}
       <p class="mt-3 text-sm text-slate-500">No artifacts produced yet.</p>
       {% endif %}
@@ -146,7 +148,7 @@
         {% for event in detail.events %}
         <tr data-event-row>
           <td class="px-4 py-2 whitespace-nowrap font-mono text-xs text-slate-500" title="{{ event.occurred_at | datetime }}">{{ event.occurred_at | time }}</td>
-          <td class="px-4 py-2 whitespace-nowrap text-slate-700">{{ event.stage | humanize }}</td>
+          <td class="px-4 py-2 whitespace-nowrap text-slate-700">{{ event.stage | stage_label }}</td>
           <td class="px-4 py-2 whitespace-nowrap text-slate-700">{{ event.agent_role | humanize }}</td>
           <td class="px-4 py-2 whitespace-nowrap">{{ event_badge(event.event_type) }}</td>
           <td class="px-4 py-2 text-slate-700"><span class="font-mono text-xs">{{ event.message }}</span></td>

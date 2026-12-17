@@ -1,0 +1,110 @@
+{#- Pipeline of the seven stages plus the selected stage's panel. Rendered inside
+    workflow.html, or alone when htmx swaps it after a stage is selected. -#}
+{% from "_macros.html" import section_heading %}
+{% set fills = {"succeeded": "fill-emerald-500", "failed": "fill-rose-500", "running": "fill-sky-400",
+                "pending": "fill-slate-300", "skipped": "fill-slate-200"} %}
+{% set dots = {"succeeded": "bg-emerald-500", "failed": "bg-rose-500", "running": "bg-sky-400",
+               "pending": "bg-slate-300", "skipped": "bg-slate-200"} %}
+
+<section aria-labelledby="pipeline-heading">
+  {{ section_heading("SDLC pipeline", "pipeline-heading") }}
+
+  <ul class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600" aria-label="Status colours">
+    {% for status, _ in summary.stages[0].status_counts %}
+    <li class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm {{ dots[status.value] }}" aria-hidden="true"></span>{{ status | humanize }}</li>
+    {% endfor %}
+  </ul>
+
+  <ol class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7" data-pipeline>
+    {% for s in summary.stages %}
+    {% set is_selected = selected is not none and selected.stage == s.stage %}
+    {% set stage_url = "/workflow?stage=" ~ s.stage.value %}
+    <li class="relative" data-pipeline-stage="{{ s.stage.value }}">
+      <a href="{{ stage_url }}" hx-get="{{ stage_url }}" hx-target="#{{ detail_target }}" hx-push-url="true"
+         class="card block h-full p-4 transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-2 focus-visible:outline-indigo-600 {{ 'ring-2 ring-indigo-500' if is_selected else '' }}"
+         {% if is_selected %}aria-current="true"{% endif %}>
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">{{ loop.index }} · {{ s.stage | stage_label }}</p>
+          {% if s.rework_executions %}<span class="badge bg-amber-50 text-amber-800 ring-amber-600/20" title="Repeat attempts at this stage">↺ {{ s.rework_executions }}</span>{% endif %}
+        </div>
+        <p class="mt-2 text-2xl font-semibold tabular-nums text-slate-900">{{ s.success_rate | percent }}</p>
+        <p class="text-xs text-slate-500">success rate</p>
+
+        <svg viewBox="0 0 100 6" preserveAspectRatio="none" class="mt-3 h-2 w-full overflow-hidden rounded-full" role="img"
+             aria-label="{% for status, n in s.status_counts %}{{ n }} {{ status.value }}{{ ', ' if not loop.last }}{% endfor %}">
+          <rect x="0" y="0" width="100" height="6" class="fill-slate-100"></rect>
+          {% for segment in status_bars[s.stage] %}
+          <rect x="{{ segment.x }}" y="0" width="{{ segment.width }}" height="6" class="{{ fills[segment.status] }}"></rect>
+          {% endfor %}
+        </svg>
+
+        <dl class="mt-3 space-y-1 text-xs">
+          <div class="flex justify-between"><dt class="text-slate-500">Executions</dt><dd class="font-medium tabular-nums text-slate-900" data-stage-executions>{{ s.executions }}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">Avg duration</dt><dd class="font-medium tabular-nums text-slate-900">{{ s.average_duration | duration }}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">Agent</dt><dd class="truncate pl-2 font-medium text-slate-900">{% for a in s.agents %}{{ a | agent }}{{ ", " if not loop.last }}{% else %}—{% endfor %}</dd></div>
+        </dl>
+      </a>
+      {% if not loop.last %}<span class="absolute top-1/2 -right-3.5 z-10 hidden -translate-y-1/2 text-lg text-slate-300 2xl:block" aria-hidden="true">›</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% if summary.rework_executions %}
+  <p class="mt-3 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-600/20 ring-inset" data-rework-note>
+    <span aria-hidden="true">↺</span>
+    <span><span class="font-semibold">{{ summary.runs_with_rework }} of {{ summary.total_runs }} runs needed rework</span>:
+      a stage asked for changes and work was repeated ({{ summary.rework_executions }} repeat attempts in total).
+      {% for s in summary.stages if s.rework_executions %}{{ s.stage | stage_label }}: {{ s.rework_executions }}{{ " · " if not loop.last }}{% endfor %}</span>
+  </p>
+  {% endif %}
+</section>
+
+{# ---------- Selected stage, or recent activity across all stages ---------- #}
+<section aria-labelledby="stage-panel-heading" class="card mt-6 overflow-hidden" data-stage-panel="{{ selected.stage.value if selected else 'all' }}">
+  <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+    <div>
+      <h2 id="stage-panel-heading" class="text-base font-semibold text-slate-900">
+        {% if selected %}{{ selected.stage | stage_label }} stage{% else %}Recent workflow activity{% endif %}
+      </h2>
+      <p class="mt-0.5 text-sm text-slate-500">
+        {% if selected %}Latest executions of this stage. Select a run to see its full timeline.{% else %}Latest stage executions across all runs. Select a stage above to focus on it.{% endif %}
+      </p>
+    </div>
+    <div class="flex items-center gap-3">
+      <span class="simulated-badge">Simulated</span>
+      {% if selected %}
+      <a href="/workflow" hx-get="/workflow" hx-target="#{{ detail_target }}" hx-push-url="true" class="btn-secondary">Show all stages</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if selected %}
+  <dl class="grid grid-cols-2 gap-4 border-b border-slate-200 px-5 py-4 text-sm sm:grid-cols-3 lg:grid-cols-6" data-stage-stats>
+    <div><dt class="text-xs text-slate-500">Runs reached</dt><dd class="text-lg font-semibold tabular-nums text-slate-900">{{ selected.runs_reached }} <span class="text-sm font-normal text-slate-400">/ {{ summary.total_runs }}</span></dd></div>
+    <div><dt class="text-xs text-slate-500">Executions</dt><dd class="text-lg font-semibold tabular-nums text-slate-900">{{ selected.executions }}</dd></div>
+    <div><dt class="text-xs text-slate-500">Success rate</dt><dd class="text-lg font-semibold tabular-nums text-slate-900">{{ selected.success_rate | percent }}</dd></div>
+    <div><dt class="text-xs text-slate-500">Avg duration</dt><dd class="text-lg font-semibold tabular-nums text-slate-900">{{ selected.average_duration | duration }}</dd></div>
+    <div><dt class="text-xs text-slate-500">Repeat attempts</dt><dd class="text-lg font-semibold tabular-nums {{ 'text-amber-700' if selected.rework_executions else 'text-slate-900' }}">{{ selected.rework_executions }} <span class="text-sm font-normal text-slate-400">in {{ selected.runs_with_rework }} runs</span></dd></div>
+    <div><dt class="text-xs text-slate-500">Agent</dt><dd class="font-medium text-slate-900">
+      {% for a in selected.agents %}<a href="/agents?agent={{ a.value }}" class="text-indigo-600 hover:text-indigo-500">{{ a | agent }}</a>{{ ", " if not loop.last }}{% else %}—{% endfor %}
+    </dd></div>
+  </dl>
+  <ul class="flex flex-wrap gap-x-5 gap-y-2 border-b border-slate-200 px-5 py-3 text-sm" data-stage-status-counts>
+    {% for status, n in selected.status_counts %}
+    <li class="flex items-center gap-2" data-status="{{ status.value }}">
+      <span class="size-2.5 rounded-full {{ dots[status.value] }}" aria-hidden="true"></span>
+      <span class="text-slate-600">{{ status | humanize }}</span>
+      <span class="font-semibold tabular-nums text-slate-900">{{ n }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if activity.items %}
+  {% with items = activity.items %}{% include "partials/executions_table.html" %}{% endwith %}
+  {% else %}
+  <p class="px-5 py-10 text-center text-sm text-slate-500" data-empty-state>
+    {% if selected %}This stage has not run yet.{% else %}No stage executions yet.{% endif %}
+  </p>
+  {% endif %}
+</section>

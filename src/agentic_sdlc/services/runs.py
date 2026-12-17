@@ -3,11 +3,9 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from math import ceil
 from typing import Self
-from urllib.parse import urlencode
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import model_validator
 
 from agentic_sdlc.domain.models import (
     STAGE_ORDER,
@@ -18,54 +16,29 @@ from agentic_sdlc.domain.models import (
     StageStatus,
     WorkflowRun,
 )
+from agentic_sdlc.services.listing import ListFilters, Page, clamp_page
 from agentic_sdlc.storage.repository import WorkflowRepository
 
 PAGE_SIZE = 15
 RECENT_RUNS = 5
 
 
-class RunFilters(BaseModel):
+class RunFilters(ListFilters):
     """Filters for the runs list, read from the page's query string.
 
     Empty form fields (``status=``) mean "no filter". Invalid values, such as an unknown
     status or a start date after the end date, are rejected with a validation error.
     """
 
-    model_config = ConfigDict(frozen=True, extra="ignore")
-
     status: RunStatus | None = None
     date_from: date | None = None
     date_to: date | None = None
-    page: int = Field(default=1, ge=1, le=10_000)
-
-    @field_validator("status", "date_from", "date_to", mode="before")
-    @classmethod
-    def _blank_means_no_filter(cls, value: object) -> object:
-        return None if value == "" else value
 
     @model_validator(mode="after")
     def _check_date_range(self) -> Self:
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValueError("date_from must not be later than date_to")
         return self
-
-    @property
-    def is_filtered(self) -> bool:
-        return any((self.status, self.date_from, self.date_to))
-
-    def query_string(self, *, page: int | None = None) -> str:
-        """Query string reproducing these filters, optionally for a different page."""
-        params: dict[str, str] = {}
-        if self.status:
-            params["status"] = self.status.value
-        if self.date_from:
-            params["date_from"] = self.date_from.isoformat()
-        if self.date_to:
-            params["date_to"] = self.date_to.isoformat()
-        target_page = self.page if page is None else page
-        if target_page > 1:
-            params["page"] = str(target_page)
-        return urlencode(params)
 
 
 @dataclass(frozen=True)
@@ -83,36 +56,8 @@ class RunListItem:
         return self.run.finished_at - self.run.started_at
 
 
-@dataclass(frozen=True)
-class RunsPage:
-    """One page of the runs list."""
-
-    items: tuple[RunListItem, ...]
-    total: int
-    page: int
-    page_size: int
-    filters: RunFilters
-
-    @property
-    def pages(self) -> int:
-        return max(1, ceil(self.total / self.page_size))
-
-    @property
-    def has_previous(self) -> bool:
-        return self.page > 1
-
-    @property
-    def has_next(self) -> bool:
-        return self.page < self.pages
-
-    @property
-    def first_index(self) -> int:
-        """1-based position of the first row on this page (0 when there are no rows)."""
-        return (self.page - 1) * self.page_size + 1 if self.items else 0
-
-    @property
-    def last_index(self) -> int:
-        return (self.page - 1) * self.page_size + len(self.items)
+RunsPage = Page[RunListItem, RunFilters]
+"""One page of the runs list."""
 
 
 def _date_bounds(filters: RunFilters) -> tuple[datetime | None, datetime | None]:
@@ -143,8 +88,7 @@ def load_runs_page(
     total = repo.count_runs(
         status=filters.status, started_from=started_from, started_before=started_before
     )
-    last_page = max(1, ceil(total / page_size))
-    page = min(filters.page, last_page)
+    page = clamp_page(filters.page, total, page_size)
     runs = repo.list_runs(
         status=filters.status,
         started_from=started_from,
