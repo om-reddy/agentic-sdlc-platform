@@ -1,5 +1,7 @@
 # Agentic SDLC Platform
 
+[![CI](https://github.com/om-reddy/agentic-sdlc-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/om-reddy/agentic-sdlc-platform/actions/workflows/ci.yml)
+
 An engineering command center for AI-assisted software delivery: a platform in which
 specialized agents take a feature request through requirements, design, code, review, test
 and release, with human approval at key decisions and full visibility into every step, token
@@ -18,6 +20,7 @@ and cost.
 - [Technology stack](#technology-stack)
 - [Getting started](#getting-started)
 - [Quality checks](#quality-checks)
+- [Continuous integration](#continuous-integration)
 - [Demo data and limitations](#demo-data-and-limitations)
 - [Security and design principles](#security-and-design-principles)
 - [Status and roadmap](#status-and-roadmap)
@@ -163,6 +166,19 @@ metric (against hand-built data and against known values from the default demo d
 page, input validation, security headers, read-only behaviour and escaping of untrusted
 artifact content.
 
+## Continuous integration
+
+GitHub Actions runs the [CI workflow](.github/workflows/ci.yml) on every pull request into
+`main`, on every push to `main`, and on demand. It has two independent jobs:
+
+| Job | What it checks |
+|---|---|
+| **Quality checks** | Installs Python 3.12 and the exact dependencies in `uv.lock` (`uv sync --locked`, which fails if the lockfile is out of date), then runs the four commands above: formatting, linting, type checking and tests |
+| **Dependency audit** | Checks every package in `uv.lock` against the [OSV](https://osv.dev/) vulnerability database with `uv audit`, and fails on any known vulnerability |
+
+The workflow needs no secrets or API keys, has read-only access to the repository, and pins
+each third-party action to a full commit SHA.
+
 ## Demo data and limitations
 
 - **Synthetic:** all runs, agent events, approvals, artifacts and metrics are generated for
@@ -207,8 +223,8 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 |---|---|
 | Project foundation: tooling, package layout, ADRs | In progress (CLI and API-key settings deferred to live agents) |
 | Demo dashboard (Stage 1B): overview, runs, run details, agents, workflow, artifacts, about | Implemented |
-| Documentation | In progress |
-| Continuous integration | Planned |
+| Documentation: README, architecture, ADRs | Implemented |
+| Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment | Planned |
 | Live agents: LLM client, tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 2–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |

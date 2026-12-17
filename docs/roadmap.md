@@ -9,7 +9,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | Stage | Name | Status | Notes |
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
-| 1B | Demo dashboard (accelerated sequence) | 🟨 In progress | Milestones A–E done; F (documentation) in progress; G (CI) and H (deployment) not started |
+| 1B | Demo dashboard (accelerated sequence) | 🟨 In progress | Milestones A–F done; G (CI) in progress; H (deployment) not started |
 | 2 | First working agent | ⬜ Not started | |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
@@ -94,8 +94,8 @@ agents exist. See [ADR-0006](adr/0006-dashboard-first-sequence.md).
 | C | FastAPI application, base layout, security headers, read-only access | ✅ Done |
 | D | Overview metrics, runs list, run details | ✅ Done |
 | E | Agent activity, workflow visualization, artifact viewer | ✅ Done |
-| F | README, architecture document, ADRs, roadmap update, About page | 🟨 In progress |
-| G | Continuous integration (delivers part of Stage 2 early) | ⬜ Not started |
+| F | README, architecture document, ADRs, roadmap update, About page | ✅ Done |
+| G | Continuous integration (delivers part of Stage 2 early) | 🟨 In progress |
 | H | Public deployment (delivers part of Stage 10 early) | ⬜ Not started |
 
 **Demonstration:** run the dashboard locally with one command and explore runs, agents,
@@ -116,7 +116,7 @@ mypy pass; no page implies that live agents are running.
 3. A requirements agent that turns a one-line idea into user stories (plain text for now).
 4. Error handling: timeouts, retries and clear error messages.
 5. Capture token usage from every response.
-6. GitHub Actions CI: lint, type check and unit tests on every push and pull request.
+6. GitHub Actions CI: lint, type check and unit tests on every push and pull request. *Delivered early in Stage 1B, Milestone G: `.github/workflows/ci.yml`.*
 
 **Key concepts:** the Messages API, system prompts, message roles, tokens and context windows, model selection, interfaces and dependency injection, test doubles, pytest markers for opt-in integration tests, CI basics.
 
