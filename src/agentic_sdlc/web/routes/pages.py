@@ -1,10 +1,12 @@
-"""Executive overview page."""
+"""Executive overview and About pages."""
 
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Request
 from starlette.responses import HTMLResponse
 
+from agentic_sdlc.domain.models import STAGE_ORDER
+from agentic_sdlc.services.agents import AGENT_PROFILES
 from agentic_sdlc.services.metrics import load_overview
 from agentic_sdlc.services.runs import load_recent_runs
 from agentic_sdlc.web.charts import activity_chart, share_bar
@@ -32,5 +34,20 @@ def overview(request: Request, repo: Repository) -> HTMLResponse:
             "chart": activity_chart(metrics.daily_activity),
             "share_segments": share_bar(metrics.status_breakdown),
             "recent_runs": load_recent_runs(repo),
+        },
+    )
+
+
+@router.get("/about", response_class=HTMLResponse)
+def about(request: Request) -> HTMLResponse:
+    """What the platform is, how it is built, and what is implemented versus planned."""
+    return render(
+        request,
+        "about.html",
+        {
+            "page_title": "About",
+            "active_nav": "about",
+            "stages": STAGE_ORDER,
+            "agent_profiles": AGENT_PROFILES,
         },
     )

@@ -297,7 +297,7 @@ class TestSecurityAndNavigation:
     def test_navigation_enabled_and_active(self, client: TestClient, path: str, key: str) -> None:
         html = client.get(path).text
         assert re.search(rf'href="{path}"\s+class="nav-link nav-link-active"', html)
-        assert html.count(">Soon<") == 1  # only About remains
+        assert ">Soon<" not in html  # every section is available
 
 
 class TestMilestoneERefinements:

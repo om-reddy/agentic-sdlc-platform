@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% from "_macros.html" import section_heading %}
+
+{% block subtitle %}
+<p class="mt-1 text-sm text-slate-500">What this platform is, how it is built, and what is implemented today versus planned.</p>
+{% endblock %}
+
+{% block content %}
+{# ---------- Purpose ---------- #}
+<section aria-labelledby="purpose-heading" class="card p-6">
+  <h2 id="purpose-heading" class="text-lg font-semibold text-slate-900">An engineering command center for AI-assisted delivery</h2>
+  <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-600">
+    The Agentic SDLC Platform is a personal engineering project exploring how specialized AI
+    agents can take a feature request through the software development lifecycle, from
+    requirements to release, with human approval at key decisions and full visibility into
+    every step, token and cost.
+  </p>
+  <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-600">
+    This dashboard is the first deliverable. It shows how such a workflow would be monitored:
+    delivery metrics, individual runs, agent performance, stage-by-stage flow and the artifacts
+    each agent produces.
+  </p>
+  <div class="mt-4 flex items-start gap-3 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20 ring-inset" role="note" data-synthetic-disclosure>
+    <span class="simulated-badge shrink-0">Simulated</span>
+    <p>
+      <span class="font-semibold">All data shown is synthetic.</span> Runs, agent activity,
+      artifacts, token counts and metrics are generated deterministically for Acme Bookstore, a
+      fictional company. Costs use illustrative token prices, not billing data. No AI agents are
+      running behind this dashboard yet.
+    </p>
+  </div>
+</section>
+
+{# ---------- Workflow ---------- #}
+<section aria-labelledby="workflow-heading" class="card mt-6 p-6">
+  {{ section_heading("The seven-stage workflow", "workflow-heading", simulated=false) }}
+  {% set stage_descriptions = {
+    "intake": "Validate the feature request and start the run.",
+    "requirements": "Turn the request into user stories and acceptance criteria.",
+    "design": "Propose the technical design; a human approves or rejects it.",
+    "coding": "Implement the design as a code change with tests.",
+    "review": "Review the change; requested changes send work back to coding.",
+    "testing": "Run the automated tests before release.",
+    "release": "A human approves the release; release notes are published.",
+  } %}
+  <ol class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7" data-about-stages>
+    {% for stage in stages %}
+    <li class="rounded-lg border border-slate-200 p-3" data-about-stage="{{ stage.value }}">
+      <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">{{ loop.index }} · {{ stage | stage_label }}</p>
+      <p class="mt-1 text-sm text-slate-600">{{ stage_descriptions[stage.value] }}</p>
+    </li>
+    {% endfor %}
+  </ol>
+  <p class="mt-4 text-sm text-slate-600">
+    See the <a href="/workflow" class="font-medium text-indigo-600 hover:text-indigo-500">Workflow</a> page
+    for how the simulated runs move through these stages.
+  </p>
+
+  <h3 class="mt-6 text-sm font-semibold text-slate-900">Agents</h3>
+  <dl class="mt-2 grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2" data-about-agents>
+    {% for role, profile in agent_profiles.items() %}
+    <div>
+      <dt class="font-medium text-slate-900">{{ profile.name }}</dt>
+      <dd class="text-slate-600">{{ profile.responsibility }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+</section>
+
+<div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+  {# ---------- Implemented vs planned ---------- #}
+  <section aria-labelledby="status-heading" class="card p-6">
+    {{ section_heading("Implemented and planned", "status-heading", simulated=false) }}
+    <h3 class="mt-4 text-sm font-semibold text-emerald-700">Implemented</h3>
+    <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600" data-implemented>
+      <li>Domain models and SQLite storage shared by simulated and future live runs</li>
+      <li>Deterministic synthetic data for a fictional company</li>
+      <li>Overview metrics, runs list and run details with stage timeline, approvals and events</li>
+      <li>Agent activity, seven-stage workflow view and artifact viewer</li>
+      <li>Read-only web application with strict security headers</li>
+      <li>Automated tests, linting, formatting and type checking</li>
+    </ul>
+    <h3 class="mt-5 text-sm font-semibold text-slate-700">Planned</h3>
+    <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600" data-planned>
+      <li>Live agents using the Anthropic API behind a provider-neutral client</li>
+      <li>Workspace-restricted agent tools and structured, validated outputs</li>
+      <li>A persistent orchestrator that records live runs</li>
+      <li>Automated code review and test execution with feedback loops</li>
+      <li>Human approval actions, observability and per-run cost budgets</li>
+      <li>Continuous integration and a public deployment</li>
+    </ul>
+  </section>
+
+  {# ---------- Architecture and security ---------- #}
+  <section aria-labelledby="architecture-heading" class="card p-6">
+    {{ section_heading("Architecture and security", "architecture-heading", simulated=false) }}
+    <dl class="mt-4 space-y-3 text-sm" data-about-stack>
+      <div><dt class="font-medium text-slate-900">Application</dt><dd class="text-slate-600">Python 3.12, FastAPI and Pydantic, with server-rendered Jinja2 templates</dd></div>
+      <div><dt class="font-medium text-slate-900">Interface</dt><dd class="text-slate-600">htmx for partial page updates, Tailwind CSS and inline SVG charts; no frontend framework</dd></div>
+      <div><dt class="font-medium text-slate-900">Data</dt><dd class="text-slate-600">SQLite behind a single repository layer; all SQL in one place, every value parameterized</dd></div>
+      <div><dt class="font-medium text-slate-900">Quality</dt><dd class="text-slate-600">pytest (offline), Ruff and mypy</dd></div>
+    </dl>
+    <h3 class="mt-5 text-sm font-semibold text-slate-900">Security and read-only design</h3>
+    <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600" data-about-security>
+      <li>Only read requests are accepted, and each request uses a read-only database connection</li>
+      <li>No sign-in and no API keys are needed to view the demo</li>
+      <li>A strict Content-Security-Policy: no third-party scripts, inline scripts or inline styles</li>
+      <li>Agent output is treated as untrusted and always shown as escaped plain text</li>
+      <li>Invalid input and errors return generic pages without internal details</li>
+    </ul>
+  </section>
+</div>
+
+<p class="mt-6 text-xs text-slate-500">
+  Acme Bookstore and all people, requests and results shown are fictional.
+</p>
+{% endblock %}

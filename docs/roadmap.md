@@ -6,30 +6,52 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 
 ## Status
 
-| Stage | Name | Status |
-|---|---|---|
-| 1 | Project foundation | ⬜ Not started |
-| 2 | First working agent | ⬜ Not started |
-| 3 | Tools and structured outputs | ⬜ Not started |
-| 4 | Workflow orchestration and state | ⬜ Not started |
-| 5 | Specialized SDLC agents | ⬜ Not started |
-| 6 | Code review and QA automation | ⬜ Not started |
-| 7 | Human approval gates and security | ⬜ Not started |
-| 8 | Observability, token usage and cost tracking | ⬜ Not started |
-| 9 | Dashboard | ⬜ Not started |
-| 10 | Deployment and portfolio presentation | ⬜ Not started |
+| Stage | Name | Status | Notes |
+|---|---|---|---|
+| 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
+| 1B | Demo dashboard (accelerated sequence) | 🟨 In progress | Milestones A–E done; F (documentation) in progress; G (CI) and H (deployment) not started |
+| 2 | First working agent | ⬜ Not started | |
+| 3 | Tools and structured outputs | ⬜ Not started | |
+| 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
+| 5 | Specialized SDLC agents | ⬜ Not started | |
+| 6 | Code review and QA automation | ⬜ Not started | |
+| 7 | Human approval gates and security | ⬜ Not started | |
+| 8 | Observability, token usage and cost tracking | ⬜ Not started | Data model records tokens and estimated cost; real tracking not started |
+| 9 | Dashboard | 🟨 In progress | Read-only views built in Stage 1B with simulated data; pending approvals and approve/reject actions not started |
+| 10 | Deployment and portfolio presentation | ⬜ Not started | |
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done
 
 Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests passing, Ruff and mypy clean, docs updated, reviewed and approved).
 
+## Implementation sequence
+
+The stages below describe **what** the platform will contain. The **order** of work was
+changed deliberately after Stage 1 began: a demo dashboard (Stage 1B) is built first, on
+deterministic synthetic data, before the live-agent stages. The reasons and rules are
+recorded in [ADR-0006](adr/0006-dashboard-first-sequence.md). In short:
+
+- Stage 1B uses the same domain models and database schema that live runs will use.
+- It does not replace any stage. Stages 2 to 8 (the live agents) remain to be built, and
+  Stage 9 is completed once approvals can be acted on.
+- CI stays part of Stage 2 and deployment part of Stage 10; Stage 1B milestones G and H
+  deliver them early for the demo.
+
+Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** → Stages 2–8
+(live agents) → Stage 9 (completed) → Stage 10.
+
 ## Key decisions
 
 | Decision | Choice | Recorded in |
 |---|---|---|
-| Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | ADR-0002 (Stage 1) |
+| Application stack | Python 3.12, uv, Pydantic, FastAPI, Jinja2, htmx, Tailwind CSS, pytest, Ruff, mypy | [ADR-0001](adr/0001-python-application-stack.md) |
+| Workflow state storage | SQLite (Python standard library) behind a repository layer | [ADR-0002](adr/0002-sqlite-with-repository-layer.md) |
+| Domain model | Pydantic models shared by simulated and live runs | [ADR-0003](adr/0003-pydantic-domain-models.md) |
+| Public dashboard | Read-only, strict security headers, untrusted content escaped | [ADR-0004](adr/0004-read-only-dashboard-security.md) |
+| Demo data | Deterministic synthetic data for a fictional company | [ADR-0005](adr/0005-deterministic-synthetic-data.md) |
+| Implementation order | Dashboard first (Stage 1B), then live agents | [ADR-0006](adr/0006-dashboard-first-sequence.md) |
+| Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | Planned ADR (with Stage 2) |
 | Continuous integration | GitHub Actions, introduced in Stage 2 | Stage 2 |
-| Workflow state storage | SQLite (Python standard library) | ADR-0004 (Stage 4) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
 
 ---
@@ -43,13 +65,44 @@ Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests
 2. Ruff, mypy (basic level) and pytest configuration.
 3. Settings loaded from environment variables into a Pydantic model; `.env.example` with placeholders.
 4. A minimal command-line interface (standard library `argparse`) with a `check` command.
-5. `docs/architecture.md` skeleton; ADR-0001 (technology stack) and ADR-0002 (no agent framework).
+5. `docs/architecture.md`; ADRs for the technology stack and for building without an agent framework.
 
 **Key concepts:** virtual environments, `pyproject.toml`, `src` layout, packages and modules, lockfiles, environment variables and secrets, linting vs. type checking, pytest basics.
 
 **Demonstration:** `uv run agentic-sdlc check` reports that the configuration is valid and the API key is present, without printing it. `uv run pytest`, `ruff` and `mypy` all pass.
 
 **Definition of done:** a fresh clone can be set up with documented commands in under 5 minutes; all checks pass; no secrets are in the repository.
+
+**Progress:** items 1 and 2 are done. Item 5 is mostly done: `docs/architecture.md` and
+ADR-0001 exist; the agent framework ADR will be written with Stage 2. Item 3 is partly
+done (web settings are read from environment variables into a Pydantic model). The `check`
+command, `.env.example` and API-key settings are deferred until live agent integration,
+because the demo needs no secrets.
+
+---
+
+## Stage 1B — Demo dashboard (accelerated sequence)
+
+**Objective:** A public, read-only engineering dashboard on deterministic synthetic data,
+built on the real domain model and storage, so the platform can be evaluated before live
+agents exist. See [ADR-0006](adr/0006-dashboard-first-sequence.md).
+
+| Milestone | Scope | Status |
+|---|---|---|
+| A | Tooling: Ruff, mypy, pytest | ✅ Done |
+| B | Domain models, SQLite schema and repository, deterministic seed | ✅ Done |
+| C | FastAPI application, base layout, security headers, read-only access | ✅ Done |
+| D | Overview metrics, runs list, run details | ✅ Done |
+| E | Agent activity, workflow visualization, artifact viewer | ✅ Done |
+| F | README, architecture document, ADRs, roadmap update, About page | 🟨 In progress |
+| G | Continuous integration (delivers part of Stage 2 early) | ⬜ Not started |
+| H | Public deployment (delivers part of Stage 10 early) | ⬜ Not started |
+
+**Demonstration:** run the dashboard locally with one command and explore runs, agents,
+the workflow and artifacts. Every page labels its data as simulated.
+
+**Definition of done:** all pages work on synthetic data with no API key; tests, Ruff and
+mypy pass; no page implies that live agents are running.
 
 ---
 
@@ -90,7 +143,7 @@ Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests
 
 **Demonstration:** the requirements agent reads the Acme Bookstore code and writes `requirements.json` in the workspace. An attempt to read `../../.env` is blocked and logged, and so is an attempt to read through a symlink that points outside the workspace.
 
-**Definition of done:** every file tool has automated tests covering allowed paths inside the workspace, path traversal attempts and symlink escapes, and all blocked cases are rejected and logged; invalid model output is handled without crashing; ADR-0003 records the sandbox design.
+**Definition of done:** every file tool has automated tests covering allowed paths inside the workspace, path traversal attempts and symlink escapes, and all blocked cases are rejected and logged; invalid model output is handled without crashing; an ADR records the sandbox design.
 
 ---
 
@@ -109,7 +162,7 @@ Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests
 
 **Demonstration:** start a wishlist run, stop it partway through, then resume it from the saved step. `runs list` shows the history and status of each run.
 
-**Definition of done:** an interrupted run resumes without repeating finished steps; state survives restarts; the workflow is designed so new steps can be added in Stage 5; ADR-0004 records the orchestration and storage approach.
+**Definition of done:** an interrupted run resumes without repeating finished steps; state survives restarts; the workflow is designed so new steps can be added in Stage 5; an ADR records the orchestration approach (storage is already decided in ADR-0002).
 
 ---
 
@@ -195,7 +248,7 @@ Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests
 
 **Demonstration:** `report` shows the run timeline with tokens and cost per agent, plus the pricing version and effective date used. A run with a deliberately low budget stops cleanly. The caching comparison shows the savings.
 
-**Definition of done:** every LLM call is logged with tokens and cost; every cost figure can be traced to a dated pricing entry; the budget stop is tested; ADR-0005 records the observability and cost-tracking design.
+**Definition of done:** every LLM call is logged with tokens and cost; every cost figure can be traced to a dated pricing entry; the budget stop is tested; an ADR records the observability and cost-tracking design.
 
 ---
 
@@ -204,7 +257,7 @@ Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests
 **Objective:** A simple local web interface to watch runs, inspect results and approve gates.
 
 **What we will build:**
-1. A small web app (framework chosen at the start of this stage via ADR; FastAPI with server-rendered templates is the leading option).
+1. A small web app (framework chosen at the start of this stage via ADR; FastAPI with server-rendered templates is the leading option). *Decided early in Stage 1B: [ADR-0001](adr/0001-python-application-stack.md).*
 2. Pages: run list, run detail (timeline, artifacts, diffs, costs) and pending approvals.
 3. Approve and reject actions, using the same core logic as the CLI.
 
@@ -213,6 +266,11 @@ Every stage also meets the project-wide definition of done in `CLAUDE.md` (tests
 **Demonstration:** open the dashboard in a browser, follow a wishlist run, review the diff and cost, and approve a gate.
 
 **Definition of done:** the dashboard adds no business logic of its own; core actions are tested; it runs locally with one command.
+
+**Progress:** the read-only parts of item 2 exist from Stage 1B (run list and run detail
+with timeline, artifacts, diffs and illustrative costs), showing simulated data. Pending
+approvals and the approve and reject actions (item 3) are not started; they need
+authentication and their own ADR (see [ADR-0004](adr/0004-read-only-dashboard-security.md)).
 
 ---
 
