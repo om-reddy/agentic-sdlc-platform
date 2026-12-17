@@ -133,6 +133,14 @@ class TestRenderBlueprint:
         assert response.status_code == 200
         assert response.json()["status"] == "ok"
 
+    def test_uv_uses_render_system_python_without_conflicting_settings(self) -> None:
+        # Render's build sets UV_NO_MANAGED_PYTHON; uv rejects it combined with
+        # UV_PYTHON_PREFERENCE, which made the first Render build fail.
+        assert re.search(r'- key: UV_NO_MANAGED_PYTHON\n\s+value: "1"', self.blueprint), (
+            "render.yaml must set UV_NO_MANAGED_PYTHON to 1"
+        )
+        assert not re.search(r"^\s*- key: UV_PYTHON_PREFERENCE", self.blueprint, re.MULTILINE)
+
     def test_free_plan_without_disk_or_secrets(self) -> None:
         assert self._value("plan") == "free"
         assert not re.search(r"^\s*disk:", self.blueprint, re.MULTILINE)  # no persistent disk

@@ -21,10 +21,21 @@ repository root.
   build definition to maintain without changing the result.
 - **Build:** `uv sync --locked --no-dev`: exactly the locked runtime dependencies; fails if
   the lockfile is stale. `UV_VERSION` pins uv to the version used locally and in CI.
-- **Python:** the Python that Render installs from `.python-version`
-  (`UV_PYTHON_PREFERENCE=only-system`). Locally the project prefers a uv-managed Python,
-  which uv installs under the home directory; Render does not document that build-time files
-  outside the project directory exist at runtime.
+- **Python:** the system Python that Render installs from `.python-version`, selected with
+  `UV_NO_MANAGED_PYTHON=1`. Locally the project prefers a uv-managed Python
+  (`python-preference = "only-managed"` in `pyproject.toml`), which uv installs under the
+  home directory; Render does not document that build-time files outside the project
+  directory exist at runtime. The environment variable overrides the `pyproject.toml`
+  setting on Render only, so local development and CI are unchanged.
+  - Render's build environment sets `UV_NO_MANAGED_PYTHON` itself, although its
+    documentation does not mention it. The first deploy set `UV_PYTHON_PREFERENCE=only-system`
+    instead, and `uv sync` failed with "the argument `UV_NO_MANAGED_PYTHON` (environment
+    variable) cannot be used with `--python-preference`": uv treats the two as mutually
+    exclusive command-line options, even though they ask for the same thing. Setting both
+    reproduces the error locally; setting only `UV_NO_MANAGED_PYTHON` builds successfully.
+  - The Blueprint therefore sets `UV_NO_MANAGED_PYTHON=1` (the same variable Render sets, so
+    nothing conflicts, and the behaviour does not depend on an undocumented default) and
+    must never set `UV_PYTHON_PREFERENCE`. A test in `tests/test_deployment.py` enforces this.
 - **Start:** the project's own entry point, `.venv/bin/agentic-sdlc-web`, with `HOST=0.0.0.0`
   and Render's `PORT`. The entry point now fixes **one worker** explicitly, because uvicorn
   otherwise reads Render's `WEB_CONCURRENCY`, and several workers would each re-seed the same
@@ -67,3 +78,10 @@ repository root.
 - Free services count against the workspace's monthly instance hours and build minutes.
 - Whether Render sends `X-Forwarded-Proto` (and so whether HSTS is sent) is not documented;
   it is verified after the first deployment.
+- One-time migration for services created from the earlier Blueprint: Render keeps existing
+  environment variables when they are removed from `render.yaml` ("Render preserves existing
+  environment variables, even if you omit them from the Blueprint file",
+  https://render.com/docs/blueprint-spec). A service that was created with
+  `UV_PYTHON_PREFERENCE=only-system` keeps that variable, and its builds keep failing, until
+  it is deleted manually from the service's Environment settings in the Render Dashboard.
+  Services created from the current `render.yaml` never have it.

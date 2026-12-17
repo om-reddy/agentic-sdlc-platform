@@ -21,11 +21,13 @@ services:
       # Render routes traffic to 0.0.0.0:$PORT; the application defaults to 127.0.0.1.
       - key: HOST
         value: "0.0.0.0"
-      # Use the Python that Render installs from .python-version, instead of the uv-managed
-      # Python that pyproject.toml prefers locally. A uv-managed Python is installed under
-      # the home directory, which is not guaranteed to exist at runtime.
-      - key: UV_PYTHON_PREFERENCE
-        value: only-system
+      # Make uv use the system Python that Render installs from .python-version, instead of
+      # the uv-managed Python that pyproject.toml prefers locally (a uv-managed Python lives
+      # under the home directory, which is not guaranteed to exist at runtime). Render's build
+      # environment already sets this variable; setting it here keeps the behaviour explicit.
+      # Do not also set UV_PYTHON_PREFERENCE: uv rejects the two together.
+      - key: UV_NO_MANAGED_PYTHON
+        value: "1"
       # Same uv version as local development and CI.
       - key: UV_VERSION
         value: "0.13.15"

@@ -216,7 +216,7 @@ uses the full development environment. The environment variables:
 |---|---|---|
 | `HOST` | `127.0.0.1` | `0.0.0.0` (set in `render.yaml`) |
 | `PORT` | `8000` | Set by Render (default `10000`) |
-| `UV_PYTHON_PREFERENCE` | Not set (uv-managed Python) | `only-system` (Render's Python) |
+| `UV_NO_MANAGED_PYTHON` | Not set (uv-managed Python) | `1` (Render's system Python) |
 | `UV_VERSION` | Not used | `0.13.15` |
 | `FORWARDED_ALLOW_IPS` | Not set (uvicorn trusts only `127.0.0.1`) | `*`, set by Render by default |
 
@@ -238,6 +238,15 @@ uses the full development environment. The environment variables:
    entered; apply it.
 4. When the deploy finishes and the health check passes, open the service's
    `onrender.com` URL.
+
+**Migrating a service created from an earlier Blueprint:** an earlier version of
+`render.yaml` set `UV_PYTHON_PREFERENCE=only-system`, which makes the build fail with
+"the argument `UV_NO_MANAGED_PYTHON` (environment variable) cannot be used with
+`--python-preference`". Render keeps existing environment variables when they are removed
+from `render.yaml`, so if you applied that earlier Blueprint, delete `UV_PYTHON_PREFERENCE`
+from the service's **Environment** settings in the Render Dashboard before retrying the
+deployment. This is a one-time cleanup; services created from the current `render.yaml` are
+not affected.
 
 ## Demo data and limitations
 
