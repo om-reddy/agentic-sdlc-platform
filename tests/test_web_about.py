@@ -38,6 +38,19 @@ class TestAboutPage:
         implemented = re.search(r"data-implemented>.*?</ul>", html, re.S)
         assert implemented and "Live agents" not in implemented.group(0)
 
+    def test_lists_deployment_as_implemented_and_live_agents_as_planned(
+        self, client: TestClient
+    ) -> None:
+        """The deployed demo is done; live agents are not. The page must not mix them up."""
+        html = " ".join(client.get("/about").text.split())
+        implemented = re.search(r"data-implemented>.*?</ul>", html, re.S)
+        planned = re.search(r"data-planned>.*?</ul>", html, re.S)
+        assert implemented and planned
+        assert "Public read-only demo deployed on Render" in implemented.group(0)
+        assert "deployment" not in planned.group(0).lower()
+        assert "Live agents" in planned.group(0)
+        assert "No AI agents are running behind this dashboard yet." in html
+
     def test_security_headers_no_inline_code_and_read_only(self, client: TestClient) -> None:
         response = client.get("/about")
         for name, value in SECURITY_HEADERS.items():

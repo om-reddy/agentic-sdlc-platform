@@ -175,16 +175,31 @@ redaction, prompt-injection tests, cost budgets) are described in the
 
 ## Deployment
 
-The public demo is configured for a Render Free web service
-([ADR-0007](adr/0007-render-free-web-service-deployment.md), [`render.yaml`](../render.yaml));
-it is not deployed yet.
+The public demo runs on a Render Free web service at
+<https://agentic-sdlc-platform-abjd.onrender.com/>, first deployed on 2026-12-17
+([ADR-0007](adr/0007-render-free-web-service-deployment.md), [`render.yaml`](../render.yaml)).
+It serves the same read-only dashboard and synthetic data as a local run; no agents run
+there.
+
+```mermaid
+flowchart LR
+    visitor["Visitor"] -->|"HTTPS"| proxy["Render proxy<br/>TLS termination,<br/>HTTP to HTTPS redirect (301)"]
+    proxy -->|"HTTP on $PORT,<br/>forwarded scheme (https)"| app["agentic-sdlc-web<br/>one uvicorn worker,<br/>security headers middleware"]
+    app --> sqlite[("SQLite on the instance's<br/>ephemeral filesystem,<br/>re-seeded at every start")]
+    github["GitHub main<br/>GitHub Actions CI"] -->|"after CI passes"| build["Render build<br/>uv sync --locked --no-dev"]
+    build -->|"Render deploys"| app
+```
 
 - Render's proxy terminates TLS and forwards requests over HTTP to one uvicorn worker bound
   to `0.0.0.0:$PORT`. uvicorn trusts the proxy's forwarded headers (Render sets
-  `FORWARDED_ALLOW_IPS=*`). When the proxy supplies `X-Forwarded-Proto: https`, uvicorn
-  recognizes the request scheme as `https` and the security middleware adds HSTS. Render does
-  not document this header, so it is verified after deployment; without it, HSTS is simply
-  not sent and Render's HTTP-to-HTTPS redirect still applies.
+  `FORWARDED_ALLOW_IPS=*`), so a request that arrived over HTTPS is seen with the scheme
+  `https`, and the security middleware adds HSTS.
+- **Verified on the live service after the first deployment:** HTTPS responses carry
+  `Strict-Transport-Security: max-age=31536000` together with the other security headers,
+  and plain HTTP requests receive a `301` redirect to the HTTPS URL from Render's proxy. This
+  confirms that Render supplies the forwarded scheme, which its documentation does not state.
+- New commits on `main` are deployed only after their CI checks pass
+  (`autoDeployTrigger: checksPass`).
 - The filesystem is ephemeral. Each start runs the same startup as local development: create
   the `data/` folder and the schema, then seed the synthetic data. Restarts and deploys
   therefore always serve a complete, freshly dated demo.
@@ -212,8 +227,9 @@ Simulated and live runs share the same domain models, tables, queries and pages
   need SQL aggregates and additional indexes.
 - The agent that produced an artifact is inferred from the stage execution, because
   artifacts do not store it.
-- The Render deployment is configured but not yet live. Continuous integration (GitHub
-  Actions) runs the quality checks and a dependency audit; Render deploys after they pass.
+- The public demo runs on Render's Free plan: it spins down after 15 minutes without
+  traffic, the first request after that can take about a minute, and every restart
+  regenerates the demo data.
 
 ## Future evolution
 
@@ -224,4 +240,4 @@ Following the [roadmap](roadmap.md):
    `live` records.
 3. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
-4. Approval actions in the dashboard, with authentication, and a public deployment.
+4. Approval actions in the dashboard, with authentication.

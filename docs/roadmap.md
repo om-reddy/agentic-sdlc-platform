@@ -9,8 +9,8 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | Stage | Name | Status | Notes |
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
-| 1B | Demo dashboard (accelerated sequence) | 🟨 In progress | Milestones A–G done; H (deployment) configured, not yet deployed |
-| 2 | First working agent | ⬜ Not started | |
+| 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
+| 2 | First working agent | ⬜ Not started | No live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
@@ -18,7 +18,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 7 | Human approval gates and security | ⬜ Not started | |
 | 8 | Observability, token usage and cost tracking | ⬜ Not started | Data model records tokens and estimated cost; real tracking not started |
 | 9 | Dashboard | 🟨 In progress | Read-only views built in Stage 1B with simulated data; pending approvals and approve/reject actions not started |
-| 10 | Deployment and portfolio presentation | ⬜ Not started | |
+| 10 | Deployment and portfolio presentation | 🟨 In progress | Hosting (item 1) delivered early in Stage 1B, Milestone H; replay demo mode, release process and case study not started |
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done
 
@@ -34,8 +34,8 @@ recorded in [ADR-0006](adr/0006-dashboard-first-sequence.md). In short:
 - Stage 1B uses the same domain models and database schema that live runs will use.
 - It does not replace any stage. Stages 2 to 8 (the live agents) remain to be built, and
   Stage 9 is completed once approvals can be acted on.
-- CI stays part of Stage 2 and deployment part of Stage 10; Stage 1B milestones G and H
-  deliver them early for the demo.
+- CI belongs to Stage 2 and deployment to Stage 10; Stage 1B milestones G and H delivered
+  them early for the demo. The rest of Stages 2 and 10 is unchanged.
 
 Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** → Stages 2–8
 (live agents) → Stage 9 (completed) → Stage 10.
@@ -51,7 +51,8 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 | Demo data | Deterministic synthetic data for a fictional company | [ADR-0005](adr/0005-deterministic-synthetic-data.md) |
 | Implementation order | Dashboard first (Stage 1B), then live agents | [ADR-0006](adr/0006-dashboard-first-sequence.md) |
 | Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | Planned ADR (with Stage 2) |
-| Continuous integration | GitHub Actions, introduced in Stage 2 | Stage 2 |
+| Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
+| Public demo hosting | Render Free web service, native Python runtime, deployed from `main` after CI passes | [ADR-0007](adr/0007-render-free-web-service-deployment.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
 
 ---
@@ -96,10 +97,17 @@ agents exist. See [ADR-0006](adr/0006-dashboard-first-sequence.md).
 | E | Agent activity, workflow visualization, artifact viewer | ✅ Done |
 | F | README, architecture document, ADRs, roadmap update, About page | ✅ Done |
 | G | Continuous integration (delivers part of Stage 2 early) | ✅ Done |
-| H | Public deployment (delivers part of Stage 10 early) | 🟨 In progress |
+| H | Public deployment (delivers part of Stage 10 early) | ✅ Done |
 
-**Demonstration:** run the dashboard locally with one command and explore runs, agents,
-the workflow and artifacts. Every page labels its data as simulated.
+**Demonstration:** run the dashboard locally with one command, or open the public demo at
+<https://agentic-sdlc-platform-abjd.onrender.com/>, and explore runs, agents, the workflow
+and artifacts. Every page labels its data as simulated.
+
+**Result:** deployed to Render on 2026-12-17 from `render.yaml`
+([ADR-0007](adr/0007-render-free-web-service-deployment.md)). Verified after deployment: the
+health check returns `{"status":"ok","version":"0.1.0"}`, plain HTTP is redirected to HTTPS (`301`), and
+HTTPS responses carry `Strict-Transport-Security: max-age=31536000`. The demo still shows
+synthetic data only; no live agents run behind it.
 
 **Definition of done:** all pages work on synthetic data with no API key; tests, Ruff and
 mypy pass; no page implies that live agents are running.
@@ -279,7 +287,7 @@ authentication and their own ADR (see [ADR-0004](adr/0004-read-only-dashboard-se
 **Objective:** Make the project easy to run, safe to show publicly and clear to evaluate.
 
 **What we will build:**
-1. Hosting for a public demo (host chosen at the start of this stage via ADR). *Chosen early in Stage 1B, Milestone H: Render, [ADR-0007](adr/0007-render-free-web-service-deployment.md); configured, not yet deployed.*
+1. Hosting for a public demo (host chosen at the start of this stage via ADR). *Chosen early in Stage 1B, Milestone H: Render, [ADR-0007](adr/0007-render-free-web-service-deployment.md); live at <https://agentic-sdlc-platform-abjd.onrender.com/> since 2026-12-17, serving the synthetic-data dashboard.*
 2. A Docker image, only if the chosen host or setup needs one.
 3. A public demo mode that replays recorded fictional runs: no API key, no cost and no exposed secrets.
 4. A release process: version tags and `CHANGELOG.md`.
