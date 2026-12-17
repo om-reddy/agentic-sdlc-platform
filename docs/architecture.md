@@ -164,12 +164,31 @@ Summarized from [ADR-0004](adr/0004-read-only-dashboard-security.md):
 - **Input validation:** Pydantic and FastAPI validate every parameter; IDs must match
   `^[A-Za-z0-9_-]+$` and be at most 64 characters.
 - **Error handling:** generic error pages; no stack traces, file paths or settings are shown.
+- **HTTPS:** `Strict-Transport-Security` (one year) is added to responses served over HTTPS;
+  it is never sent over plain HTTP, as the HSTS standard requires.
 - **Supply chain:** dependencies pinned in `uv.lock`; htmx vendored with its license and
   checksum; the Tailwind CLI download is verified against a published checksum.
 
 Planned agent-side controls (workspace-restricted tools, least privilege per agent, secret
 redaction, prompt-injection tests, cost budgets) are described in the
 [roadmap](roadmap.md), Stages 3 to 8.
+
+## Deployment
+
+The public demo is configured for a Render Free web service
+([ADR-0007](adr/0007-render-free-web-service-deployment.md), [`render.yaml`](../render.yaml));
+it is not deployed yet.
+
+- Render's proxy terminates TLS and forwards requests over HTTP to one uvicorn worker bound
+  to `0.0.0.0:$PORT`. uvicorn trusts the proxy's forwarded headers (Render sets
+  `FORWARDED_ALLOW_IPS=*`). When the proxy supplies `X-Forwarded-Proto: https`, uvicorn
+  recognizes the request scheme as `https` and the security middleware adds HSTS. Render does
+  not document this header, so it is verified after deployment; without it, HSTS is simply
+  not sent and Render's HTTP-to-HTTPS redirect still applies.
+- The filesystem is ephemeral. Each start runs the same startup as local development: create
+  the `data/` folder and the schema, then seed the synthetic data. Restarts and deploys
+  therefore always serve a complete, freshly dated demo.
+- Render checks `GET /healthz` before routing traffic to a new deploy.
 
 ## Simulated and live runs
 
@@ -193,8 +212,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
   need SQL aggregates and additional indexes.
 - The agent that produced an artifact is inferred from the stage execution, because
   artifacts do not store it.
-- Public deployment is not set up yet. Continuous integration (GitHub Actions) runs the
-  quality checks and a dependency audit, but does not deploy.
+- The Render deployment is configured but not yet live. Continuous integration (GitHub
+  Actions) runs the quality checks and a dependency audit; Render deploys after they pass.
 
 ## Future evolution
 

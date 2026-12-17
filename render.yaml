@@ -1,0 +1,31 @@
+# Render Blueprint: the public, read-only demo dashboard on a Free web service.
+# Reference: https://render.com/docs/blueprint-spec
+#
+# No secrets, database service or persistent disk: at every start the application creates its
+# SQLite file on the instance's ephemeral filesystem and fills it with synthetic demo data.
+services:
+  - type: web
+    name: agentic-sdlc-platform
+    runtime: python  # Render's native Python runtime; the version comes from .python-version
+    plan: free
+    # Deploy a new commit on main only after its GitHub checks (CI) have passed.
+    autoDeployTrigger: checksPass
+    # uv is available because uv.lock is in the repository root. --locked installs exactly
+    # what uv.lock pins (and fails if it is out of date); --no-dev skips test and lint tools.
+    buildCommand: uv sync --locked --no-dev
+    # The project's own entry point (uvicorn with the application factory, one worker,
+    # PORT from Render). It runs from the virtual environment created by the build.
+    startCommand: .venv/bin/agentic-sdlc-web
+    healthCheckPath: /healthz
+    envVars:
+      # Render routes traffic to 0.0.0.0:$PORT; the application defaults to 127.0.0.1.
+      - key: HOST
+        value: "0.0.0.0"
+      # Use the Python that Render installs from .python-version, instead of the uv-managed
+      # Python that pyproject.toml prefers locally. A uv-managed Python is installed under
+      # the home directory, which is not guaranteed to exist at runtime.
+      - key: UV_PYTHON_PREFERENCE
+        value: only-system
+      # Same uv version as local development and CI.
+      - key: UV_VERSION
+        value: "0.13.15"

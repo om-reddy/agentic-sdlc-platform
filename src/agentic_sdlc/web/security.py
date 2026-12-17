@@ -4,6 +4,11 @@ The Content-Security-Policy (CSP) tells the browser exactly which resources the 
 load. Scripts and styles may come only from this application ('self'): no inline scripts,
 no inline styles, no third-party CDNs and no ``eval``. This blocks most cross-site scripting
 attacks even if malicious text were ever displayed on a page.
+
+Strict-Transport-Security (HSTS) is added only to responses served over HTTPS, as the HSTS
+standard (RFC 6797) requires. Behind a hosting proxy, uvicorn sets the request scheme from the
+proxy's ``X-Forwarded-Proto`` header when it trusts that proxy (``FORWARDED_ALLOW_IPS``).
+Local development over plain HTTP never receives it.
 """
 
 from starlette.datastructures import MutableHeaders
@@ -33,9 +38,14 @@ SECURITY_HEADERS: dict[str, str] = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 
+# One year; no includeSubDomains or preload, because the demo is served from a single host
+# name on a domain this project does not own.
+STRICT_TRANSPORT_SECURITY = "max-age=31536000"
+
 
 class SecurityHeadersMiddleware:
-    """Adds ``SECURITY_HEADERS`` to every HTTP response, including errors and static files.
+    """Adds ``SECURITY_HEADERS`` to every HTTP response, including errors and static files,
+    and ``Strict-Transport-Security`` to responses served over HTTPS.
 
     Written as plain ASGI middleware: it only edits response headers as they are sent, and
     never buffers or reads the response body.
@@ -49,11 +59,15 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        is_https = scope.get("scheme") == "https"
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 for name, value in SECURITY_HEADERS.items():
                     headers[name] = value
+                if is_https:
+                    headers["Strict-Transport-Security"] = STRICT_TRANSPORT_SECURITY
             await send(message)
 
         await self.app(scope, receive, send_with_headers)

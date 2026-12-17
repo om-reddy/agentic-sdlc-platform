@@ -12,6 +12,7 @@ are accepted; a later decision that changes one supersedes it with a new record.
 | [0004](0004-read-only-dashboard-security.md) | Read-only public dashboard and its security posture | Accepted |
 | [0005](0005-deterministic-synthetic-data.md) | Deterministic synthetic demo data | Accepted |
 | [0006](0006-dashboard-first-sequence.md) | Dashboard-first implementation sequence | Accepted |
+| [0007](0007-render-free-web-service-deployment.md) | Public demo on a Render Free web service | Proposed |
 
 Decisions planned in [the roadmap](../roadmap.md), such as the agent framework choice, the
 agent workspace sandbox and the observability design, will receive the next free numbers

@@ -21,6 +21,7 @@ and cost.
 - [Getting started](#getting-started)
 - [Quality checks](#quality-checks)
 - [Continuous integration](#continuous-integration)
+- [Deployment](#deployment)
 - [Demo data and limitations](#demo-data-and-limitations)
 - [Security and design principles](#security-and-design-principles)
 - [Status and roadmap](#status-and-roadmap)
@@ -179,6 +180,65 @@ GitHub Actions runs the [CI workflow](.github/workflows/ci.yml) on every pull re
 The workflow needs no secrets or API keys, has read-only access to the repository, and pins
 each third-party action to a full commit SHA.
 
+## Deployment
+
+> **Status: not yet deployed.** The repository contains a ready-to-use Render configuration;
+> the public URL will be added here after the first successful deployment.
+
+The public demo is designed to run on a **Render Free web service**, described by
+[`render.yaml`](render.yaml) ([ADR-0007](docs/adr/0007-render-free-web-service-deployment.md)):
+
+```mermaid
+flowchart LR
+    visitor["Visitor"] -->|HTTPS| proxy["Render proxy<br/>TLS, HTTP to HTTPS redirect"]
+    proxy -->|"HTTP on PORT"| app["agentic-sdlc-web<br/>one uvicorn worker"]
+    app --> sqlite[("SQLite on the instance's<br/>ephemeral filesystem")]
+    github["GitHub main<br/>after CI passes"] -->|"build: uv sync --locked --no-dev"| app
+```
+
+| Setting | Value |
+|---|---|
+| Runtime and plan | Native Python runtime, Free plan, one instance |
+| Python | From `.python-version` (3.12), installed by Render |
+| Build | `uv sync --locked --no-dev` (uv 0.13.15, exactly the locked runtime dependencies) |
+| Start | `.venv/bin/agentic-sdlc-web` (the same entry point as `uv run agentic-sdlc-web`) |
+| Health check | `GET /healthz` returns `{"status": "ok", "version": ...}` |
+| Deploys | Automatic for commits on `main`, after their CI checks pass |
+| Secrets, disks, databases | None |
+
+**Local and production differ in a few environment variables, and in how dependencies are
+installed and the server is started.** Production installs only the runtime dependencies
+(`uv sync --locked --no-dev`, without test and lint tools) and starts the entry point directly
+from the virtual environment (`.venv/bin/agentic-sdlc-web`); locally, `uv run agentic-sdlc-web`
+uses the full development environment. The environment variables:
+
+| Variable | Local default | On Render |
+|---|---|---|
+| `HOST` | `127.0.0.1` | `0.0.0.0` (set in `render.yaml`) |
+| `PORT` | `8000` | Set by Render (default `10000`) |
+| `UV_PYTHON_PREFERENCE` | Not set (uv-managed Python) | `only-system` (Render's Python) |
+| `UV_VERSION` | Not used | `0.13.15` |
+| `FORWARDED_ALLOW_IPS` | Not set (uvicorn trusts only `127.0.0.1`) | `*`, set by Render by default |
+
+**Behaviour on the Free plan:**
+
+- **Ephemeral storage:** the SQLite database is created at startup and filled with fresh
+  synthetic data. Every deploy or restart starts from an empty filesystem and regenerates the
+  same data, dated relative to that day. Nothing needs to be preserved.
+- **Cold starts:** Render spins a Free service down after 15 minutes without traffic. The next
+  visit starts it again, which takes about a minute.
+- **HTTPS:** Render terminates TLS and redirects HTTP to HTTPS. The application adds a
+  `Strict-Transport-Security` header to responses it serves over HTTPS.
+
+**To reproduce the deployment:**
+
+1. Fork or push this repository to GitHub.
+2. In the Render Dashboard, choose **New > Blueprint** and connect the repository.
+3. Render reads `render.yaml` and proposes one Free web service. No values need to be
+   entered; apply it.
+4. When the deploy finishes and the health check passes, open the service's
+   `onrender.com` URL.
+
 ## Demo data and limitations
 
 - **Synthetic:** all runs, agent events, approvals, artifacts and metrics are generated for
@@ -225,7 +285,7 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 | Demo dashboard (Stage 1B): overview, runs, run details, agents, workflow, artifacts, about | Implemented |
 | Documentation: README, architecture, ADRs | Implemented |
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
-| Public deployment | Planned |
+| Public deployment (Render) | Configuration ready; not yet deployed |
 | Live agents: LLM client, tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 2–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 

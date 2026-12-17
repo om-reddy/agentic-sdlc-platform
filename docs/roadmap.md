@@ -9,7 +9,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | Stage | Name | Status | Notes |
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
-| 1B | Demo dashboard (accelerated sequence) | 🟨 In progress | Milestones A–F done; G (CI) in progress; H (deployment) not started |
+| 1B | Demo dashboard (accelerated sequence) | 🟨 In progress | Milestones A–G done; H (deployment) configured, not yet deployed |
 | 2 | First working agent | ⬜ Not started | |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
@@ -95,8 +95,8 @@ agents exist. See [ADR-0006](adr/0006-dashboard-first-sequence.md).
 | D | Overview metrics, runs list, run details | ✅ Done |
 | E | Agent activity, workflow visualization, artifact viewer | ✅ Done |
 | F | README, architecture document, ADRs, roadmap update, About page | ✅ Done |
-| G | Continuous integration (delivers part of Stage 2 early) | 🟨 In progress |
-| H | Public deployment (delivers part of Stage 10 early) | ⬜ Not started |
+| G | Continuous integration (delivers part of Stage 2 early) | ✅ Done |
+| H | Public deployment (delivers part of Stage 10 early) | 🟨 In progress |
 
 **Demonstration:** run the dashboard locally with one command and explore runs, agents,
 the workflow and artifacts. Every page labels its data as simulated.
@@ -279,7 +279,7 @@ authentication and their own ADR (see [ADR-0004](adr/0004-read-only-dashboard-se
 **Objective:** Make the project easy to run, safe to show publicly and clear to evaluate.
 
 **What we will build:**
-1. Hosting for a public demo (host chosen at the start of this stage via ADR).
+1. Hosting for a public demo (host chosen at the start of this stage via ADR). *Chosen early in Stage 1B, Milestone H: Render, [ADR-0007](adr/0007-render-free-web-service-deployment.md); configured, not yet deployed.*
 2. A Docker image, only if the chosen host or setup needs one.
 3. A public demo mode that replays recorded fictional runs: no API key, no cost and no exposed secrets.
 4. A release process: version tags and `CHANGELOG.md`.
