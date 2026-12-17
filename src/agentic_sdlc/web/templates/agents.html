@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% from "_macros.html" import section_heading %}
+
+{% block subtitle %}
+<p class="mt-1 text-sm text-slate-500">How each agent performs across all workflow runs. Select an agent to see its recent work.</p>
+{% endblock %}
+
+{% block content %}
+{# ---------- One card per agent ---------- #}
+<section aria-labelledby="agents-heading">
+  {{ section_heading("Agents", "agents-heading") }}
+  <ul class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3" data-agent-cards>
+    {% for a in agents %}
+    {% set selected = page.filters.agent == a.role %}
+    <li class="card flex flex-col p-5 {{ 'ring-2 ring-indigo-500' if selected else '' }}" data-agent="{{ a.role.value }}">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h3 class="font-semibold text-slate-900">{{ a.name }}</h3>
+          <p class="mt-0.5 text-xs text-slate-500">
+            {% if a.stages %}Stages: {% for s in a.stages %}{{ s | stage_label }}{{ ", " if not loop.last }}{% endfor %}{% else %}No activity yet{% endif %}
+          </p>
+        </div>
+        <p class="text-right">
+          <span class="block text-2xl font-semibold tabular-nums text-slate-900" data-success-rate>{{ a.success_rate | percent }}</span>
+          <span class="text-xs text-slate-500">success rate</span>
+        </p>
+      </div>
+      <p class="mt-3 text-sm leading-6 text-slate-600">{{ a.responsibility }}</p>
+
+      <dl class="mt-4 grid grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm">
+        <div><dt class="text-xs text-slate-500">Executions</dt><dd class="font-semibold tabular-nums text-slate-900" data-executions>{{ a.executions | number }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Succeeded</dt><dd class="font-semibold tabular-nums text-emerald-700" data-succeeded>{{ a.succeeded | number }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Failed</dt><dd class="font-semibold tabular-nums {{ 'text-rose-700' if a.failed else 'text-slate-900' }}" data-failed>{{ a.failed | number }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Avg duration</dt><dd class="font-semibold tabular-nums text-slate-900">{{ a.average_duration | duration }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Tokens</dt><dd class="font-semibold tabular-nums text-slate-900" data-tokens>{% if a.total_tokens %}{{ a.total_tokens | number }}{% else %}<span title="Orchestration only: no model calls">0</span>{% endif %}</dd></div>
+        <div><dt class="text-xs text-slate-500">Rework</dt><dd class="font-semibold tabular-nums {{ 'text-amber-700' if a.rework_executions else 'text-slate-900' }}">{{ a.rework_executions }}</dd></div>
+      </dl>
+
+      <div class="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>{% if a.running %}<span class="text-sky-700">{{ a.running }} running · </span>{% endif %}Last active {{ a.last_active | datetime }}</span>
+        <a href="/agents?agent={{ a.role.value }}#{{ results_target }}"
+           class="font-medium text-indigo-600 hover:text-indigo-500">View activity →</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="mt-3 text-xs text-slate-500">
+    Success rate counts finished executions only. Tokens are from simulated model calls; the
+    orchestrator coordinates work and makes no model calls.
+  </p>
+</section>
+
+{# ---------- Filters ---------- #}
+<form action="/agents" method="get" class="card mt-8 flex flex-wrap items-end gap-4 p-4"
+      hx-get="/agents" hx-target="#{{ results_target }}" hx-push-url="true" hx-trigger="change, submit">
+  <div>
+    <label for="agent" class="block text-xs font-medium text-slate-600">Agent</label>
+    <select id="agent" name="agent" class="form-control mt-1">
+      <option value="">All agents</option>
+      {% for role in agent_roles %}
+      <option value="{{ role.value }}" {% if page.filters.agent == role %}selected{% endif %}>{{ role | agent }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="status" class="block text-xs font-medium text-slate-600">Execution status</label>
+    <select id="status" name="status" class="form-control mt-1">
+      <option value="">All statuses</option>
+      {% for status in statuses %}
+      <option value="{{ status.value }}" {% if page.filters.status == status %}selected{% endif %}>{{ status | humanize }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="flex gap-2">
+    <button type="submit" class="btn-primary">Apply</button>
+    <a href="/agents" class="btn-secondary">Reset</a>
+  </div>
+</form>
+
+<div id="{{ results_target }}" class="mt-6" aria-live="polite">
+  {% include "partials/executions_results.html" %}
+</div>
+{% endblock %}

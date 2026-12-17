@@ -63,6 +63,27 @@
       focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600;
   }
 
+  /* Code diff lines in the Artifact Viewer. The template adds diff-<kind> from the line's
+     first characters; the text itself is always escaped plain text. */
+  .diff-line {
+    @apply block min-w-max px-4 whitespace-pre;
+  }
+  .diff-file {
+    @apply font-semibold text-slate-400;
+  }
+  .diff-hunk {
+    @apply bg-sky-950/60 text-sky-300;
+  }
+  .diff-added {
+    @apply bg-emerald-950/70 text-emerald-200;
+  }
+  .diff-removed {
+    @apply bg-rose-950/70 text-rose-200;
+  }
+  .diff-context {
+    @apply text-slate-300;
+  }
+
   .skip-link {
     @apply sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50
       focus:rounded-md focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-medium

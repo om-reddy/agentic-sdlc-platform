@@ -75,3 +75,46 @@
   {% if simulated %}<span class="simulated-badge">Simulated</span>{% endif %}
 </div>
 {%- endmacro %}
+
+{#- Previous/Next pagination for any list page. Links work without JavaScript; with htmx they
+    replace only the results section and update the address bar. -#}
+{% macro pagination(page, path, target) -%}
+{% if page.pages > 1 %}
+<nav class="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm" aria-label="Pagination">
+  {% if page.has_previous %}
+  {% set prev_url = path ~ "?" ~ page.filters.query_string(page=page.page - 1) %}
+  <a href="{{ prev_url }}" hx-get="{{ prev_url }}" hx-target="#{{ target }}" hx-push-url="true"
+     class="btn-secondary" rel="prev">← Previous</a>
+  {% else %}<span></span>{% endif %}
+  <span class="text-slate-500">Page {{ page.page }} of {{ page.pages }}</span>
+  {% if page.has_next %}
+  {% set next_url = path ~ "?" ~ page.filters.query_string(page=page.page + 1) %}
+  <a href="{{ next_url }}" hx-get="{{ next_url }}" hx-target="#{{ target }}" hx-push-url="true"
+     class="btn-secondary" rel="next">Next →</a>
+  {% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}
+
+{% macro results_summary(page, noun) -%}
+<p class="text-sm text-slate-600" data-results-summary>
+  {% if page.total %}
+  Showing <span class="font-medium text-slate-900">{{ page.first_index }}–{{ page.last_index }}</span>
+  of <span class="font-medium text-slate-900">{{ page.total }}</span> {{ noun }}
+  {% else %}
+  No {{ noun }}
+  {% endif %}
+</p>
+{%- endmacro %}
+
+{% macro artifact_type_badge(artifact_type) -%}
+{%- set styles = {
+  "requirements": "bg-sky-50 text-sky-700 ring-sky-600/20",
+  "design": "bg-indigo-50 text-indigo-700 ring-indigo-600/20",
+  "code_diff": "bg-slate-100 text-slate-700 ring-slate-500/20",
+  "review_report": "bg-amber-50 text-amber-800 ring-amber-600/20",
+  "test_report": "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  "release_notes": "bg-violet-50 text-violet-700 ring-violet-600/20",
+} -%}
+<span class="badge {{ styles[artifact_type.value] }}">{{ artifact_type | humanize }}</span>
+{%- endmacro %}

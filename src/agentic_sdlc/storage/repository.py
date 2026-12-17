@@ -17,15 +17,24 @@ from pydantic import BaseModel
 from agentic_sdlc.domain.models import (
     STAGE_ORDER,
     AgentEvent,
+    AgentRole,
     ApprovalDecision,
     Artifact,
+    ArtifactType,
     ExecutionMode,
     FeatureRequest,
     RunDetail,
     RunStatus,
+    Stage,
     StageExecution,
+    StageStatus,
     WorkflowRun,
 )
+
+
+def _placeholders(values: Sequence[object]) -> str:
+    """``?, ?, ?`` for an ``IN (...)`` list: one parameter placeholder per value."""
+    return ", ".join("?" for _ in values)
 
 
 def _timestamp_param(value: datetime) -> str:
@@ -149,6 +158,98 @@ class WorkflowRepository:
             ApprovalDecision, "SELECT * FROM approval_decisions ORDER BY decided_at, id"
         )
 
+    def list_executions(
+        self,
+        *,
+        agent_role: AgentRole | None = None,
+        status: StageStatus | None = None,
+        stage: Stage | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[StageExecution]:
+        """Return stage executions that actually started, newest first, optionally filtered.
+
+        Stages that never started (pending or skipped) are not executions, so they are left
+        out; ``list_stage_executions`` returns those too.
+        """
+        where, params = self._execution_filters(agent_role, status, stage)
+        sql = f"SELECT * FROM stage_executions{where} ORDER BY started_at DESC, id DESC"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params += [limit, offset]
+        return self._fetch_all(StageExecution, sql, params)
+
+    def count_executions(
+        self,
+        *,
+        agent_role: AgentRole | None = None,
+        status: StageStatus | None = None,
+        stage: Stage | None = None,
+    ) -> int:
+        """Return the number of executions matching the same filters as ``list_executions``."""
+        where, params = self._execution_filters(agent_role, status, stage)
+        row = self._conn.execute(f"SELECT COUNT(*) FROM stage_executions{where}", params)
+        return int(row.fetchone()[0])
+
+    def list_agent_events(
+        self, *, run_ids: Sequence[str] | None = None, agent_role: AgentRole | None = None
+    ) -> list[AgentEvent]:
+        """Return agent events in time order, optionally only for some runs or one agent."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if run_ids is not None:
+            if not run_ids:
+                return []
+            clauses.append(f"run_id IN ({_placeholders(run_ids)})")
+            params += list(run_ids)
+        if agent_role is not None:
+            clauses.append("agent_role = ?")
+            params.append(agent_role.value)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return self._fetch_all(
+            AgentEvent, f"SELECT * FROM agent_events{where} ORDER BY occurred_at, id", params
+        )
+
+    def run_feature_titles(self, run_ids: Sequence[str]) -> dict[str, str]:
+        """Map each given run ID to its feature request's title (unknown IDs are left out)."""
+        if not run_ids:
+            return {}
+        rows = self._conn.execute(
+            "SELECT r.id, f.title FROM workflow_runs AS r "
+            "JOIN feature_requests AS f ON f.id = r.feature_request_id "
+            f"WHERE r.id IN ({_placeholders(run_ids)})",
+            list(run_ids),
+        ).fetchall()
+        return {row["id"]: row["title"] for row in rows}
+
+    def get_artifact(self, artifact_id: str) -> Artifact | None:
+        """Return one artifact, or None if it does not exist."""
+        return self._fetch_one(Artifact, "SELECT * FROM artifacts WHERE id = ?", (artifact_id,))
+
+    def list_artifacts(
+        self,
+        *,
+        artifact_type: ArtifactType | None = None,
+        run_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Artifact]:
+        """Return artifacts, newest first, optionally filtered by type and run."""
+        where, params = self._artifact_filters(artifact_type, run_id)
+        sql = f"SELECT * FROM artifacts{where} ORDER BY created_at DESC, id DESC"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params += [limit, offset]
+        return self._fetch_all(Artifact, sql, params)
+
+    def count_artifacts(
+        self, *, artifact_type: ArtifactType | None = None, run_id: str | None = None
+    ) -> int:
+        """Return the number of artifacts matching the same filters as ``list_artifacts``."""
+        where, params = self._artifact_filters(artifact_type, run_id)
+        row = self._conn.execute(f"SELECT COUNT(*) FROM artifacts{where}", params).fetchone()
+        return int(row[0])
+
     def get_run_detail(self, run_id: str) -> RunDetail | None:
         """Return a run with its feature request and all related records, or None."""
         run = self.get_run(run_id)
@@ -244,6 +345,34 @@ class WorkflowRepository:
             params.append(_timestamp_param(started_before))
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
+
+    @staticmethod
+    def _execution_filters(
+        agent_role: AgentRole | None, status: StageStatus | None, stage: Stage | None
+    ) -> tuple[str, list[object]]:
+        """WHERE clause shared by ``list_executions`` and ``count_executions``."""
+        clauses = ["started_at IS NOT NULL"]
+        params: list[object] = []
+        for column, value in (("agent_role", agent_role), ("status", status), ("stage", stage)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value.value)
+        return f" WHERE {' AND '.join(clauses)}", params
+
+    @staticmethod
+    def _artifact_filters(
+        artifact_type: ArtifactType | None, run_id: str | None
+    ) -> tuple[str, list[object]]:
+        """WHERE clause shared by ``list_artifacts`` and ``count_artifacts``."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if artifact_type is not None:
+            clauses.append("artifact_type = ?")
+            params.append(artifact_type.value)
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        return (f" WHERE {' AND '.join(clauses)}" if clauses else ""), params
 
     def _delete_by_mode(self, mode: ExecutionMode) -> int:
         # Deleting runs also deletes their child records (ON DELETE CASCADE).

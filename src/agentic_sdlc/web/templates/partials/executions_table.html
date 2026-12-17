@@ -1,0 +1,41 @@
+{#- Stage executions table, shared by Agent Activity and Workflow. Expects `items`. -#}
+{% from "_macros.html" import stage_status_badge %}
+<div class="overflow-x-auto">
+  <table class="min-w-full divide-y divide-slate-200 text-sm">
+    <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <tr>
+        <th scope="col" class="px-4 py-3">Run / feature</th>
+        <th scope="col" class="px-4 py-3">Agent</th>
+        <th scope="col" class="px-4 py-3">Stage</th>
+        <th scope="col" class="px-4 py-3">Status</th>
+        <th scope="col" class="px-4 py-3">Started</th>
+        <th scope="col" class="px-4 py-3 text-right">Duration</th>
+        <th scope="col" class="px-4 py-3 text-right">Tokens</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100 bg-white">
+      {% for item in items %}
+      {% set e = item.execution %}
+      <tr class="hover:bg-slate-50" data-execution-row="{{ e.id }}" data-execution-stage="{{ e.stage.value }}">
+        <td class="px-4 py-3">
+          <a href="/runs/{{ e.run_id }}" class="font-medium text-slate-900 hover:text-indigo-600">{{ item.feature_title }}</a>
+          <p class="font-mono text-xs text-slate-400">{{ e.run_id }}</p>
+        </td>
+        <td class="px-4 py-3 whitespace-nowrap text-slate-700">{{ e.agent_role | agent }}</td>
+        <td class="px-4 py-3 whitespace-nowrap text-slate-700">
+          {{ e.stage | stage_label }}
+          {% if e.attempt > 1 %}<span class="badge ml-1 bg-amber-50 text-amber-800 ring-amber-600/20">Attempt {{ e.attempt }} · rework</span>{% endif %}
+        </td>
+        <td class="px-4 py-3 whitespace-nowrap">{{ stage_status_badge(e.status) }}</td>
+        <td class="px-4 py-3 whitespace-nowrap text-slate-600">{{ e.started_at | datetime }}</td>
+        <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-slate-600">
+          {% if item.duration is none %}<span class="text-sky-700">In progress</span>{% else %}{{ item.duration | duration }}{% endif %}
+        </td>
+        <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-slate-600">
+          {% if item.total_tokens %}{{ item.total_tokens | number }}{% else %}<span class="text-slate-400" title="No model calls">—</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

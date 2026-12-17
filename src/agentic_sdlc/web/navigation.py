@@ -16,8 +16,8 @@ class NavItem:
 NAV_ITEMS: tuple[NavItem, ...] = (
     NavItem("overview", "Overview", "/", available=True),
     NavItem("runs", "Runs", "/runs", available=True),
-    NavItem("agents", "Agents", "/agents", available=False),
-    NavItem("workflow", "Workflow", "/workflow", available=False),
-    NavItem("artifacts", "Artifacts", "/artifacts", available=False),
+    NavItem("agents", "Agents", "/agents", available=True),
+    NavItem("workflow", "Workflow", "/workflow", available=True),
+    NavItem("artifacts", "Artifacts", "/artifacts", available=True),
     NavItem("about", "About", "/about", available=False),
 )

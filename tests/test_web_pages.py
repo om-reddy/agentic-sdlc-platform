@@ -244,4 +244,4 @@ class TestPageSafety:
     def test_navigation_marks_runs_active_and_links_it(self, client: TestClient) -> None:
         html = client.get("/runs").text
         assert re.search(r'href="/runs"\s+class="nav-link nav-link-active"', html)
-        assert html.count(">Soon<") == 4  # Agents, Workflow, Artifacts, About
+        assert html.count(">Soon<") == 1  # only About remains (Milestone F)

@@ -19,7 +19,7 @@ from starlette.responses import HTMLResponse
 
 from agentic_sdlc import __version__
 from agentic_sdlc.demo.seed import prepare_database
-from agentic_sdlc.web.routes import health, pages, runs
+from agentic_sdlc.web.routes import agents, artifacts, health, pages, runs, workflow
 from agentic_sdlc.web.security import SecurityHeadersMiddleware
 from agentic_sdlc.web.settings import WebSettings
 from agentic_sdlc.web.templating import STATIC_DIR, render
@@ -117,4 +117,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(pages.router)
     app.include_router(runs.router)
+    app.include_router(agents.router)
+    app.include_router(workflow.router)
+    app.include_router(artifacts.router)
     return app
