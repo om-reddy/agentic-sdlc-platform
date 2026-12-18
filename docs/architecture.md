@@ -57,7 +57,7 @@ models are shared by every layer.
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
-| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`) and `FakeLLMClient`, a deterministic offline client for tests (`fake.py`). Not yet used by any agent; the Anthropic adapter is a later step. |
+| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), and the Anthropic adapter's validated settings (`settings.py`). Not yet used by any agent; the Anthropic adapter is a later step. |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
 results and domain models; they never query the database. The LLM package imports only the
@@ -189,6 +189,43 @@ CLI as an `LLMError` subclass, never as a provider exception.
   class, status code, request ID and token usage. They never show the chained provider
   exception, its message or a traceback that includes it.
 - Prompts and generated output are not logged (ADR-0008).
+
+**Settings.** `AnthropicSettings` (`settings.py`) holds the Anthropic adapter's configuration.
+It's provider-specific, so it's kept apart from the provider-neutral models; like them, it
+imports no SDK. Loading it needs no network and never checks whether a credential works.
+
+| Environment variable | Setting | Default | Allowed |
+|---|---|---|---|
+| `AGENTIC_SDLC_LLM_MODEL` | model ID | `claude-haiku-5-5` | 1 to 100 characters, no whitespace |
+| `AGENTIC_SDLC_ANTHROPIC_BASE_URL` | API base URL | `https://api.anthropic.com` | `https`, or `http` for localhost only; no user name, password, query or fragment |
+| `AGENTIC_SDLC_LLM_TIMEOUT_SECONDS` | timeout per attempt | 60 | greater than 0, finite |
+| `AGENTIC_SDLC_LLM_MAX_RETRIES` | SDK retries | 2 | 0 to 5 |
+| `AGENTIC_SDLC_LLM_MAX_TOKENS` | output tokens per request | 8,000 | 1 to 16,000 |
+| `AGENTIC_SDLC_LLM_EFFORT` | reasoning effort | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
+| `ANTHROPIC_API_KEY` | API key (`SecretStr`) | not set | no whitespace or control characters |
+
+- An empty variable counts as unset.
+- **Credentials:** the API key, if set, is used. Otherwise SDK-managed Console
+  authentication (`ant auth login`) may be used; settings record that choice and don't
+  verify it.
+- **Rejected variables:** if any of these is set, loading fails with an error that names the
+  variable but not its value.
+  - `ANTHROPIC_AUTH_TOKEN` and the workload identity federation variables
+    (`ANTHROPIC_IDENTITY_TOKEN`, `ANTHROPIC_IDENTITY_TOKEN_FILE`,
+    `ANTHROPIC_FEDERATION_RULE_ID` and `ANTHROPIC_SERVICE_ACCOUNT_ID`): credential sources
+    the project doesn't accept.
+  - `ANTHROPIC_CUSTOM_HEADERS`: the SDK silently adds every header listed in it to each
+    request. A header such as `Authorization` or `x-api-key` would send a credential outside
+    the two accepted sources, and any header would change requests without appearing in our
+    settings. Its contents may themselves be secret, so they're never shown.
+- **Ignored variables:**
+  - `ANTHROPIC_BASE_URL` is always ignored.
+  - Console profile variables (`ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`,
+    `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_WORKSPACE_ID`, `ANTHROPIC_SCOPE`) are allowed, but
+    are ignored when a key is set.
+  - Both groups are reported so that `check` can show them.
+- **Redaction:** the key is hidden in `repr`, `str` and serialized output. Errors from
+  `from_env` name variables and problems, never values.
 
 ## Dashboard pages and data sources
 
