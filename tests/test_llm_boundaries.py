@@ -1,7 +1,9 @@
 """Import-boundary tests: the llm package stays provider-neutral and independent (ADR-0008).
 
 ``agentic_sdlc.llm`` may import only the Python standard library, Pydantic and its own
-modules: no provider SDK, no HTTP library and no other application package.
+modules: no provider SDK, no HTTP library and no other application package. The one exception
+is ``anthropic_client.py``, the adapter, which is the only application module allowed to
+import the Anthropic SDK.
 """
 
 import ast
@@ -15,7 +17,10 @@ import agentic_sdlc.llm
 
 LLM_DIR = Path(agentic_sdlc.llm.__file__).parent
 LLM_MODULES = sorted(LLM_DIR.glob("*.py"))
+SOURCE_DIR = LLM_DIR.parent
 ALLOWED_THIRD_PARTY = {"pydantic"}
+ADAPTER = LLM_DIR / "anthropic_client.py"
+PROVIDER_PACKAGES = {"anthropic", "httpx", "httpx2"}
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -51,6 +56,7 @@ def test_the_rule_rejects_provider_sdks_and_other_application_packages(module: s
 def test_the_package_has_the_expected_modules() -> None:
     assert [path.name for path in LLM_MODULES] == [
         "__init__.py",
+        "anthropic_client.py",
         "client.py",
         "errors.py",
         "fake.py",
@@ -59,10 +65,27 @@ def test_the_package_has_the_expected_modules() -> None:
     ]
 
 
-@pytest.mark.parametrize("path", LLM_MODULES, ids=lambda path: path.name)
+@pytest.mark.parametrize(
+    "path", [p for p in LLM_MODULES if p != ADAPTER], ids=lambda path: path.name
+)
 def test_modules_import_only_the_standard_library_pydantic_and_llm(path: Path) -> None:
     disallowed = sorted(name for name in imported_modules(path) if not is_allowed(name))
     assert disallowed == []
+
+
+def test_the_adapter_adds_only_the_anthropic_sdk() -> None:
+    # httpx2 is a development dependency: the adapter must not need it at run time.
+    extra = sorted(name for name in imported_modules(ADAPTER) if not is_allowed(name))
+    assert {name.split(".")[0] for name in extra} == {"anthropic"}
+
+
+def test_only_the_adapter_imports_a_provider_sdk_anywhere_in_the_application() -> None:
+    importers = sorted(
+        str(path.relative_to(SOURCE_DIR))
+        for path in SOURCE_DIR.rglob("*.py")
+        if any(name.split(".")[0] in PROVIDER_PACKAGES for name in imported_modules(path))
+    )
+    assert importers == ["llm/anthropic_client.py"]
 
 
 def test_importing_the_package_loads_no_provider_sdk_or_other_application_package() -> None:
