@@ -57,7 +57,7 @@ models are shared by every layer.
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
-| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), and the Anthropic adapter's validated settings (`settings.py`). Not yet used by any agent; the Anthropic adapter is a later step. |
+| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. Not yet used by any agent. |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
 results and domain models; they never query the database. The LLM package imports only the
@@ -138,9 +138,9 @@ from the default demo data.
 
 The `agentic_sdlc.llm` package
 ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)) defines the provider-neutral
-contract that every LLM client follows: `FakeLLMClient` now, and the Anthropic adapter in a
-later step. The adapter translates its provider's data into this contract; agents never see
-provider types.
+contract that every LLM client follows: `FakeLLMClient` for tests and `AnthropicClient` for
+the Anthropic Messages API. The adapter translates its provider's data into this contract;
+agents never see provider types.
 
 **Token usage.** `TokenUsage` holds four separate counts that never overlap:
 
@@ -159,10 +159,9 @@ provider types.
   `total_tokens` as one number.
 - Every adapter must map its provider's usage fields to this convention. Current Anthropic
   documentation states that the Messages API's `input_tokens` already excludes cache reads
-  and writes, which it reports in their own fields. The Anthropic adapter would then copy the
-  four fields directly, with a missing cache count becoming 0. The adapter step confirms this
-  with a test. A provider whose input count includes cached tokens would have to subtract
-  them.
+  and writes, which it reports in their own fields. `AnthropicClient` therefore copies the
+  four fields directly, with a missing cache count becoming 0, and a test confirms this. A
+  provider whose input count includes cached tokens would have to subtract them.
 
 **Stop reasons.**
 - `StopReason` has four values:
@@ -226,6 +225,48 @@ imports no SDK. Loading it needs no network and never checks whether a credentia
   - Both groups are reported so that `check` can show them.
 - **Redaction:** the key is hidden in `repr`, `str` and serialized output. Errors from
   `from_env` name variables and problems, never values.
+
+**Anthropic adapter.** `AnthropicClient` (`anthropic_client.py`) implements `LLMClient` for
+the Anthropic Messages API. It's the only application module that imports the Anthropic SDK;
+a boundary test enforces this across all of `src/`. Importing `agentic_sdlc.llm` doesn't load
+the SDK.
+
+- **Construction:** checks the environment again for the rejected variables, because the SDK
+  reads them itself; they are rejected even when an API key is set. It passes the base URL,
+  timeout and retry count from `AnthropicSettings` explicitly, and the API key only when one
+  is set. It fails with `LLMConfigurationError` if no credentials are available. It sends no
+  request and doesn't check that a credential works.
+- **Request:** model, `max_tokens`, system prompt and messages come from the `LLMRequest`,
+  which takes precedence over settings. Effort is sent as `output_config.effort` only for
+  models on a verified list, currently `claude-haiku-5-5`. No thinking setting (the model's
+  default applies), no sampling parameters, no tools and no streaming are sent.
+- **Retries and timeouts:** handled by the SDK with the configured values; the adapter adds no
+  retry loop. The SDK retries connection errors and status codes 408, 409, 429 and 500 and
+  above. Each retried attempt may be billed.
+
+| Provider stop reason | Result |
+|---|---|
+| `end_turn`, `stop_sequence` | `LLMResponse` with the text blocks joined; thinking blocks are skipped |
+| `max_tokens`, `model_context_window_exceeded` | `LLMOutputTruncatedError`, with usage and request ID |
+| `refusal` | `LLMRefusalError`, with usage and request ID |
+| `tool_use`, `pause_turn`, missing or unknown | `LLMResponseError` |
+| usable stop reason with no or blank text | `LLMResponseError` |
+
+| SDK exception | `LLMError` subclass |
+|---|---|
+| Timeout, or status 408 | `LLMTimeoutError` |
+| Connection failure | `LLMConnectionError` |
+| Status 401 or 403; a Console sign-in that fails during a request | `LLMAuthenticationError` |
+| Status 404 | `LLMModelNotFoundError` |
+| Status 429 | `LLMRateLimitError` |
+| Status 500 and above, including 529 (overloaded) | `LLMServiceError` |
+| Status 402 (billing) and other 4xx statuses | `LLMRequestError` |
+| Unreadable response | `LLMResponseError` |
+| Any other SDK error | `LLMError` |
+
+- **Test safety:** `tests/conftest.py` removes every `ANTHROPIC_*` variable and blocks
+  connections and name lookups for non-local addresses in every test not marked
+  `integration`. Adapter tests use `httpx2.MockTransport`, so no request leaves the process.
 
 ## Dashboard pages and data sources
 

@@ -10,7 +10,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
-| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core and LLM settings added; no live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
+| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings and Anthropic adapter added; no live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
@@ -140,7 +140,11 @@ mock HTTP transport. Step 2 added the provider-neutral `agentic_sdlc.llm` packag
 and response models, typed errors, the `LLMClient` protocol and `FakeLLMClient` (item 1,
 except the Anthropic implementation). Step 3 added the Anthropic adapter's validated settings:
 model, base URL, timeout, retries, `max_tokens` and effort, plus API key handling and checks of
-credential variables. No agent code or real API call exists yet.
+credential variables. Step 4 added `AnthropicClient`, the Anthropic implementation of
+`LLMClient` (completing item 1). It's the only application module that imports the SDK, and
+it's tested offline against a mock HTTP transport, with test fixtures that remove
+`ANTHROPIC_*` variables and block non-local network connections. No agent code or real API
+call exists yet.
 
 ---
 
