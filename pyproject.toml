@@ -56,6 +56,15 @@ warn_unused_configs = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 
+# Stricter checks for the provider-neutral LLM package (ADR-0008). Both names are needed:
+# "agentic_sdlc.llm.*" does not match the package's own __init__.py.
+[[tool.mypy.overrides]]
+module = ["agentic_sdlc.llm", "agentic_sdlc.llm.*"]
+disallow_untyped_defs = true
+disallow_any_generics = true
+warn_return_any = true
+no_implicit_reexport = true
+
 # --- pytest: test discovery and behaviour ---
 [tool.pytest.ini_options]
 testpaths = ["tests"]

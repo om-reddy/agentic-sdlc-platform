@@ -10,7 +10,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
-| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency added; no live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
+| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency and provider-neutral LLM core added; no live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
@@ -136,7 +136,9 @@ mypy pass; no page implies that live agents are running.
 [ADR-0008](adr/0008-llm-client-without-agent-framework.md) (Accepted). Step 1 added the official
 Anthropic Python SDK (`anthropic>=2.22,<3`) as a runtime dependency and `httpx2` as a
 development dependency, with an offline smoke test that sends one Messages API request to a
-mock HTTP transport. No agent code or real API call exists yet; items 1 to 5 remain.
+mock HTTP transport. Step 2 added the provider-neutral `agentic_sdlc.llm` package: request
+and response models, typed errors, the `LLMClient` protocol and `FakeLLMClient` (item 1,
+except the Anthropic implementation). No agent code or real API call exists yet.
 
 ---
 
