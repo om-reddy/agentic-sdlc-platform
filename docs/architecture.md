@@ -57,9 +57,12 @@ models are shared by every layer.
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
+| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`) and `FakeLLMClient`, a deterministic offline client for tests (`fake.py`). Not yet used by any agent; the Anthropic adapter is a later step. |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
-results and domain models; they never query the database.
+results and domain models; they never query the database. The LLM package imports only the
+standard library and Pydantic: no provider SDK and no other application package, which tests
+enforce.
 
 ## Request and response flow
 
@@ -131,6 +134,62 @@ Service modules and what they calculate:
 Calculations are pure functions tested with small hand-built inputs and with known values
 from the default demo data.
 
+## LLM boundary contract (Stage 2)
+
+The `agentic_sdlc.llm` package
+([ADR-0008](adr/0008-llm-client-without-agent-framework.md)) defines the provider-neutral
+contract that every LLM client follows: `FakeLLMClient` now, and the Anthropic adapter in a
+later step. The adapter translates its provider's data into this contract; agents never see
+provider types.
+
+**Token usage.** `TokenUsage` holds four separate counts that never overlap:
+
+| Field | Counts |
+|---|---|
+| `input_tokens` | Input tokens processed without the prompt cache |
+| `cache_read_input_tokens` | Input tokens read from the prompt cache |
+| `cache_creation_input_tokens` | Input tokens written to the prompt cache |
+| `output_tokens` | All generated tokens, including reasoning ("thinking") tokens |
+
+- No count includes another. The full input size is `input_tokens +
+  cache_read_input_tokens + cache_creation_input_tokens`, and `total_tokens` is the sum of
+  all four fields.
+- These are token counts, not costs. Uncached input, cache reads and cache writes are priced
+  differently, so cost estimation (Stage 8) must price each count separately, never
+  `total_tokens` as one number.
+- Every adapter must map its provider's usage fields to this convention. Current Anthropic
+  documentation states that the Messages API's `input_tokens` already excludes cache reads
+  and writes, which it reports in their own fields. The Anthropic adapter would then copy the
+  four fields directly, with a missing cache count becoming 0. The adapter step confirms this
+  with a test. A provider whose input count includes cached tokens would have to subtract
+  them.
+
+**Stop reasons.**
+- `StopReason` has four values:
+  - `end_turn` and `stop_sequence` produce an `LLMResponse`.
+  - `max_tokens` is raised as `LLMOutputTruncatedError`.
+  - `refusal` is raised as `LLMRefusalError`.
+- Providers report other outcomes as well. The installed Anthropic SDK (2.22) also lists
+  `tool_use`, `pause_turn` and `model_context_window_exceeded`. Tool execution (Stage 3) is
+  expected to add stop reasons to this contract.
+- Until then, the adapter maps every provider outcome explicitly, either to one of the four
+  values or to a typed error. It never passes a provider's raw value through. An outcome the
+  adapter does not recognize is raised as an `LLMResponseError`, not returned as a response.
+- Adding a stop reason is a deliberate change to `StopReason` and its tests.
+
+**Errors and sensitive data.** Every failure of `LLMClient.complete` reaches agents and the
+CLI as an `LLMError` subclass, never as a provider exception.
+
+- Error messages are fixed, generic text written by the platform. They never contain a
+  provider's exception message or response body, a prompt, model output, an API key or
+  other credential, or request headers.
+- The adapter maps provider exceptions by class and status code, never by message text. It
+  keeps the original exception as `__cause__`, only for local debugging.
+- User-facing output and logs show only the `LLMError` message and its safe fields: the error
+  class, status code, request ID and token usage. They never show the chained provider
+  exception, its message or a traceback that includes it.
+- Prompts and generated output are not logged (ADR-0008).
+
 ## Dashboard pages and data sources
 
 | Page | Path | Service functions |
@@ -164,6 +223,9 @@ Summarized from [ADR-0004](adr/0004-read-only-dashboard-security.md):
 - **Input validation:** Pydantic and FastAPI validate every parameter; IDs must match
   `^[A-Za-z0-9_-]+$` and be at most 64 characters.
 - **Error handling:** generic error pages; no stack traces, file paths or settings are shown.
+- **LLM errors (Stage 2):** typed errors with generic messages. No credentials, prompts, model
+  output or provider exception text appear in user-facing errors or logs; see the
+  [LLM boundary contract](#llm-boundary-contract-stage-2).
 - **HTTPS:** `Strict-Transport-Security` (one year) is added to responses served over HTTPS;
   it is never sent over plain HTTP, as the HSTS standard requires.
 - **Supply chain:** dependencies pinned in `uv.lock`; htmx vendored with its license and
