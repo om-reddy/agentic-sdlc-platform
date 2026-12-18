@@ -55,6 +55,7 @@ def test_the_package_has_the_expected_modules() -> None:
         "errors.py",
         "fake.py",
         "models.py",
+        "settings.py",
     ]
 
 
