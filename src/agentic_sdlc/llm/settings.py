@@ -49,6 +49,18 @@ MAX_RETRIES_LIMIT = 5
 DEFAULT_MAX_TOKENS = 8_000
 DEFAULT_EFFORT = ReasoningEffort.MEDIUM
 
+EFFORT_SUPPORTED_MODELS: frozenset[str] = frozenset({"claude-haiku-5-5"})
+"""Models verified to accept every ``ReasoningEffort`` level (``low`` to ``max``).
+
+The Anthropic adapter sends effort only to these models. Defined here, with the other
+Anthropic settings, so code that reports configuration (the CLI's ``check``) can read it
+without importing the SDK.
+
+Maintained by hand (ADR-0008). Claude Haiku 5.5 accepts ``low`` through ``max``, with
+``medium`` as its default, per Anthropic's official Effort and Claude Haiku 5.5 documentation
+(platform.claude.com, checked 2026-12-17).
+"""
+
 API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 
 ENV_FIELDS: dict[str, str] = {

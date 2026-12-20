@@ -3,8 +3,9 @@
 This document describes the platform as it is implemented today: a read-only engineering
 dashboard over workflow data stored in SQLite, populated with deterministic synthetic runs
 for the fictional company Acme Bookstore. Live agent execution is **planned, not
-implemented**: the first agent exists and is tested offline, but nothing runs it yet. The
-sections on live runs describe how it will plug into the existing design.
+implemented** in the dashboard: the first agent, `RequirementsAgent`, runs only from the
+command line (`agentic-sdlc ask`), and its results aren't stored. The sections on live runs
+describe how agents will plug into the existing design.
 
 Decisions referenced here are recorded in [`docs/adr/`](adr/README.md).
 
@@ -60,13 +61,17 @@ models are shared by every layer.
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result with one logical LLM request: the `SDLCBaseAgent` base class (`base.py`), the agent models `ModelOptions` and `AgentResult` (`models.py`), `AgentInputError` (`errors.py`) and the first agent, `RequirementsAgent` (`requirements.py`). See [Agents](#agents-stage-2). |
+| CLI (Stage 2, in progress) | `agentic_sdlc.cli` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads the settings, creates `AnthropicClient`, passes it to `RequirementsAgent`, prints the result and writes one JSON log record per `ask`. See [CLI](#cli-stage-2). |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
 results and domain models; they never query the database. The LLM package imports only the
 standard library and Pydantic: no provider SDK and no other application package, which tests
 enforce. The agents package imports the provider-neutral `agentic_sdlc.llm` package (never
 `anthropic_client.py`) and, for `AgentRole` only, `agentic_sdlc.domain`; it never imports a
-provider SDK, the web application, services or storage, which tests also enforce.
+provider SDK, the web application, services or storage, which tests also enforce. The CLI
+imports only `agentic_sdlc.agents` and `agentic_sdlc.llm`. It imports the adapter only inside
+its default client factory, never at module level, and never imports the Anthropic SDK
+directly; tests enforce both.
 
 ## Request and response flow
 
@@ -276,8 +281,9 @@ the SDK.
 
 The `agentic_sdlc.agents` package
 ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)) contains one agent so far,
-`RequirementsAgent`. It's tested offline with `FakeLLMClient` only. No CLI command,
-orchestrator or storage code calls it yet, so it has never run against a live model.
+`RequirementsAgent`. The `agentic-sdlc ask` command runs it (see [CLI](#cli-stage-2)); no
+orchestrator or storage code calls it, and its results aren't stored. Its tests use
+`FakeLLMClient` only, so no test has run it against a live model.
 
 The package exports `SDLCBaseAgent`, `ModelOptions`, `AgentResult`, `AgentInputError`,
 `RequirementsAgent` and `InvalidIdeaError`.
@@ -336,7 +342,7 @@ separate from the LLM models: callers of an agent never build an `LLMRequest` or
 | Model | Fields | Role |
 |---|---|---|
 | `ModelOptions` | `model`, `max_tokens` (1 to 16,000), `effort` (optional; none means the provider default) | Supplied by the caller, so no agent hard-codes a model or token limit |
-| `AgentResult` | `role`, `prompt_version`, `text`, `model`, `usage`, `request_id` | What one run produced. It records which agent and which prompt version produced the text; `model` is the model that answered, as the provider reported it |
+| `AgentResult` | `role`, `prompt_version`, `text`, `model`, `stop_reason`, `usage`, `request_id` | What one run produced. It records which agent and which prompt version produced the text; `model` is the model that answered, as the provider reported it. `stop_reason` is `end_turn` or `stop_sequence`: like `LLMResponse`, it rejects a refusal or truncation, which are raised as errors |
 
 - `AgentInputError` (`errors.py`) is raised only for problems found before any request. Its
   message is fixed text, and its constructor takes no arguments, so input can't leak into
@@ -434,8 +440,8 @@ U+FE0F; non-breaking spaces inside the idea; the bidirectional marks LRM, RLM an
   - the pinned system prompt;
   - one user message containing the trimmed idea inside `<idea>` tags.
 - An invalid idea raises `InvalidIdeaError`, and the client receives no request.
-- The model's text is returned unchanged, with the role, prompt version, model, token usage
-  and request ID.
+- The model's text is returned unchanged, with the role, prompt version, model, stop reason,
+  token usage and request ID.
 - A refusal or truncated output arrives as the same `LLMError` object, after one request.
 
 **Current limitations of the agent.**
@@ -448,7 +454,137 @@ U+FE0F; non-breaking spaces inside the idea; the bidirectional marks LRM, RLM an
   handled, not what a real model writes. Whether a model follows the prompt hasn't been
   measured: no call to the real API has been made, and the opt-in integration test doesn't
   exist yet.
-- **No caller yet.** There's no CLI command, logging or cost tracking for agent runs.
+- **Tokens, not costs.** The CLI reports token counts for every run, but no dollar cost, and
+  no budget stops a run. Cost accounting and budgets are Stage 8.
+
+## CLI (Stage 2)
+
+`agentic_sdlc.cli` (`cli.py`) is the `agentic-sdlc` command, built with the standard library's
+`argparse`. It's the composition root (ADR-0008): `main()` loads `AnthropicSettings`, creates
+the concrete client through a `client_factory`, passes it to
+`RequirementsAgent`, and presents the result. It contains no business rules: validation, the
+prompt and the request belong to the agent and LLM packages. Tests pass a factory that
+returns a `FakeLLMClient`; there's no user-facing fake mode.
+
+The default factory, `anthropic_client_factory`, imports `AnthropicClient`, and with it the
+Anthropic SDK, only when it's called. That happens after the environment has been checked
+(see Anthropic SDK logging below). Tests that inject a fake never load the SDK, and `check`
+reads the effort list (`EFFORT_SUPPORTED_MODELS`) from `llm/settings.py`, where it now lives
+beside the other Anthropic settings, without importing the adapter.
+
+```text
+agentic-sdlc [-h] [--version] {ask,check} ...
+agentic-sdlc ask IDEA      # one model request, billed; IDEA in quotes, 3 to 500 characters
+agentic-sdlc check         # offline: sends no request
+```
+
+Settings come only from environment variables (`AGENTIC_SDLC_LLM_*`,
+`AGENTIC_SDLC_ANTHROPIC_BASE_URL` and the credential); there are no model or token flags.
+
+**`ask`**
+1. Load and validate the settings. Also reject `ANTHROPIC_LOG` and
+   `ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE` (see Run log).
+2. Create the client; this sends no request. Map the settings to `ModelOptions`.
+3. Run the agent: it validates the idea, then sends exactly one logical request.
+4. Print the model's text with terminal controls removed, then a token-usage block, to
+   stdout. Close the client, and write one run record to stderr.
+
+**`check`** loads the settings, then reports them:
+- the model, and whether effort is sent for it;
+- `max_tokens`, the timeout and retries, the base URL and the prompt version;
+- whether `ANTHROPIC_API_KEY` is set (never its value);
+- any ignored variables.
+
+It then creates the client and closes it again. That runs the adapter's offline checks:
+unsupported credential variables and, without a key, whether an `ant auth login` profile
+exists and can be read. It never says the profile works, because that is known only when a
+request is made. `check` sends no request and writes no run record.
+
+**Output and exit codes.** stdout carries the requirements and usage, or the `check` report;
+stderr carries error messages and the run record.
+
+| Code | Meaning |
+|---|---|
+| 0 | Success, or `check` found the configuration ready |
+| 1 | The model request failed (any `LLMError` other than configuration) |
+| 2 | Command-line usage error (argparse) |
+| 3 | Configuration error: invalid settings, unsupported or content-exposing variables, no credentials |
+| 4 | Invalid feature idea (`InvalidIdeaError`) |
+| 70 | Unexpected internal error: only the exception's type name is shown |
+| 130 | Interrupted (Ctrl+C) |
+
+- Error messages are the fixed texts of `LLMError` and `AgentInputError`. For a failed
+  request, the request ID and any billed token usage are added.
+- No exception message from another source, traceback or exception cause is printed.
+
+**Output sanitizing.** Model output is untrusted. `safe_text()` removes:
+- control characters except line feed and tab, including ESC, so escape sequences print as
+  harmless text, and carriage return;
+- lone surrogates;
+- the 9 bidirectional controls that the agent also rejects in input.
+
+Emoji and text in any script are kept. The output is never executed or written to files.
+
+### Run log
+
+Every `ask` that gets past argument parsing writes exactly one JSON line to stderr, including
+runs that fail before any request. It's written with the standard library `logging` and
+`json` modules:
+- The logger is `agentic_sdlc.cli`, with `propagate = False`. The CLI attaches its handler
+  only for the command and removes it in a `finally` block. Root logging configuration isn't
+  touched.
+- The formatter writes only an allow-list of fields from a `RunRecord`. It ignores the log
+  message, its arguments and exception information.
+- It uses `json.dumps(..., ensure_ascii=True)`, so a record is always one line of plain ASCII.
+- Nothing is written to files.
+
+```json
+{"ts": "2026-12-20T10:15:02.123Z", "level": "INFO", "event": "agent_run", "command": "ask",
+ "role": "requirements_agent", "prompt_version": "requirements-v1",
+ "model_requested": "claude-haiku-5-5", "model": "claude-haiku-5-5", "outcome": "success",
+ "llm_request_attempted": true, "stop_reason": "end_turn", "error_type": null,
+ "status_code": null, "input_tokens": 812, "output_tokens": 640,
+ "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "total_tokens": 1452,
+ "duration_ms": 8421, "request_id": "req_...", "exit_code": 0}
+```
+(Shown wrapped here; it's a single line.)
+
+| `outcome` | When | `llm_request_attempted` | Other fields |
+|---|---|---|---|
+| `success` | The agent returned a result (level `INFO`) | `true` | Model that answered, stop reason, token usage, request ID, duration |
+| `llm_error` | The request failed: authentication, rate limit, timeout, connection, service error, refusal, truncation or unusable response | `true` | `error_type`, plus `status_code`, `request_id` and token usage when the error carries them. `stop_reason` is `null`: it isn't inferred from the error class |
+| `input_error` | `InvalidIdeaError`, raised before any request | `false` | Role, prompt version and duration |
+| `configuration_error` | Invalid settings, a rejected variable, or the client couldn't be created | `false` | `role`, `prompt_version` and `duration_ms` are `null`, because no agent was created. `model_requested` is `null` if the settings couldn't be loaded: an invalid value or a rejected variable |
+| `interrupted` | Ctrl+C | `false` before the agent ran; `null` once it had started, because it's unknown whether the request was sent | `error_type` is `KeyboardInterrupt` |
+| `internal_error` | Any other exception | As for `interrupted` | `error_type` is the class name |
+
+- Failures are logged at level `ERROR`.
+- `duration_ms` covers the agent run: validation, the request and any SDK retries.
+- **Never logged:** credentials, settings values other than the model ID, the feature idea,
+  the system prompt, model output, exception messages, tracebacks and exception causes. Tests
+  plant markers in each of these and check that none appears.
+
+**Anthropic SDK logging.** The Anthropic SDK (2.22.0) reads `ANTHROPIC_LOG` when it's
+imported:
+- With `debug`, it configures the root logger and logs every request's options. Those
+  include the system prompt and the user message. Credential headers are masked, but the
+  body isn't.
+- With `ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE=content`, its OpenTelemetry spans record
+  message contents.
+
+The CLI therefore treats either variable, when set, as a configuration error (exit 3, naming
+the variable) **before the SDK is imported**: the SDK's import-time setup never runs, and no
+request is made. This avoids changing process-wide logging configuration. Tests run the CLI
+in a fresh Python process and check that, with either variable set, neither the SDK nor the
+adapter was imported and the root logger has no handler.
+
+**Limitations of the CLI.**
+- One record per logical request, not per HTTP attempt: the SDK's retries aren't visible.
+- No log file, retention or aggregation: the records go to stderr only. Observability is
+  Stage 8.
+- The idea is a command-line argument, so the shell may keep it in its history.
+- The SDK can still print a warning of its own: if refreshing an `ant auth login` token
+  fails, it logs the error. That contains neither the prompt nor the token.
 
 ## Dashboard pages and data sources
 
@@ -542,9 +678,9 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 ## Current limitations
 
-- No live agent execution: every run, event, token count and artifact is synthetic, and
-  costs use illustrative prices. `RequirementsAgent` exists, but it's tested offline only and
-  nothing runs it yet (see [Agents](#agents-stage-2)).
+- No live agent execution in the dashboard: every run, event, token count and artifact is
+  synthetic, and costs use illustrative prices. `RequirementsAgent` runs only from the command
+  line, and its results aren't stored (see [CLI](#cli-stage-2)).
 - No authentication, and therefore no approval actions in the dashboard yet.
 - Metrics aggregate rows in Python. This is suitable for demo scale; large live datasets will
   need SQL aggregates and additional indexes.
@@ -558,9 +694,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 Following the [roadmap](roadmap.md):
 
-1. Run the requirements agent from the command line, with an opt-in integration test against
-   the real API. The provider-neutral LLM client, the fake client and the agent itself
-   already exist.
+1. An opt-in integration test that runs the requirements agent against the real API. The
+   provider-neutral LLM client, the fake client, the agent and the CLI already exist.
 2. Workspace-restricted tools, structured outputs and a persistent orchestrator writing
    `live` records.
 3. Specialized agents, automated review and testing, human approval gates, observability

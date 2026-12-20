@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+agentic-sdlc = "agentic_sdlc.cli:main"
 agentic-sdlc-web = "agentic_sdlc.web.server:main"
 
 [build-system]
@@ -56,10 +57,16 @@ warn_unused_configs = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 
-# Stricter checks for the provider-neutral LLM package and the agents (ADR-0008). Both names
-# are needed per package: "agentic_sdlc.llm.*" does not match the package's own __init__.py.
+# Stricter checks for the provider-neutral LLM package, the agents and the CLI (ADR-0008).
+# Both names are needed per package: "agentic_sdlc.llm.*" does not match its own __init__.py.
 [[tool.mypy.overrides]]
-module = ["agentic_sdlc.llm", "agentic_sdlc.llm.*", "agentic_sdlc.agents", "agentic_sdlc.agents.*"]
+module = [
+    "agentic_sdlc.llm",
+    "agentic_sdlc.llm.*",
+    "agentic_sdlc.agents",
+    "agentic_sdlc.agents.*",
+    "agentic_sdlc.cli",
+]
 disallow_untyped_defs = true
 disallow_any_generics = true
 warn_return_any = true

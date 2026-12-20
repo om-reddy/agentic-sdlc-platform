@@ -105,6 +105,7 @@ class SDLCBaseAgent(ABC):
             prompt_version=self._prompt_version,
             text=response.text,
             model=response.model,  # the model that answered; may differ from the one requested
+            stop_reason=response.stop_reason,
             usage=response.usage,
             request_id=response.request_id,
         )

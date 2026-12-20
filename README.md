@@ -13,7 +13,9 @@ and cost.
 >
 > **Current status:** the read-only dashboard is implemented and deployed, and runs on
 > **deterministic synthetic data** for Acme Bookstore, a fictional company. **Live AI agents
-> are not implemented yet**; they are the next stages of the [roadmap](docs/roadmap.md).
+> are not part of the dashboard yet.** The first agent, which turns a one-line feature idea
+> into user stories, runs from the [command line](#command-line-requirements-agent); the rest
+> are the next stages of the [roadmap](docs/roadmap.md).
 
 ## Contents
 
@@ -109,7 +111,7 @@ page data sources and the security model.
 | Styling | Tailwind CSS v4 (standalone CLI, no Node.js) and inline SVG charts |
 | Data | SQLite (standard library) and Pydantic v2 |
 | Quality | pytest, Ruff, mypy |
-| LLM provider (planned) | Anthropic Python SDK behind a provider-neutral client interface |
+| LLM provider | Anthropic Python SDK behind a provider-neutral client interface (Stage 2, command line only) |
 
 The reasons for each choice are recorded in [ADR-0001](docs/adr/0001-python-application-stack.md).
 
@@ -139,6 +141,49 @@ All settings are optional environment variables. None are secrets.
 | `AGENTIC_SDLC_DEMO_DATE` | today (UTC) | Fixed reference date for the demo data, `YYYY-MM-DD` |
 | `HOST` | `127.0.0.1` | Network interface to listen on |
 | `PORT` | `8000` | Port to listen on |
+
+### Command line: requirements agent
+
+The `agentic-sdlc` command runs the first agent: it turns a one-line feature idea into a
+summary, user stories with acceptance criteria, assumptions and open questions. `ask` sends
+**one request to the Anthropic API, which is billed**; `check` is offline.
+
+**Credentials** (one of):
+1. **Preferred:** sign in with the Anthropic CLI, `ant auth login`. Installing the `ant` CLI
+   is a separate step.
+2. **Or** an API key in a git-ignored `.env` file. Copy `.env.example` to `.env`, set
+   `ANTHROPIC_API_KEY`, and add `--env-file .env` to each command:
+   `uv run --env-file .env agentic-sdlc check`.
+
+```bash
+uv run agentic-sdlc check   # offline: validates settings and credentials, sends no request
+uv run agentic-sdlc ask "Acme Bookstore needs a wishlist feature"
+```
+
+`ask` prints the requirements, then the tokens used:
+
+```text
+---
+Tokens: input 812, output 640, total 1,452 (cache read 0, cache write 0)
+Model: claude-haiku-5-5 | Prompt: requirements-v1 | Request ID: req_...
+```
+
+It also writes one JSON log record to stderr, with the outcome, model, stop reason, token
+counts, duration and request ID. The record never contains the idea, the prompt, the
+model's output or a credential. Add `2>/dev/null` to hide it, along with any error messages.
+
+The settings are optional environment variables:
+- `AGENTIC_SDLC_LLM_MODEL` (default `claude-haiku-5-5`);
+- `AGENTIC_SDLC_LLM_MAX_TOKENS` (default 8,000);
+- `AGENTIC_SDLC_LLM_EFFORT` (default `medium`);
+- `AGENTIC_SDLC_LLM_TIMEOUT_SECONDS` (default 60);
+- `AGENTIC_SDLC_LLM_MAX_RETRIES` (default 2);
+- `AGENTIC_SDLC_ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`).
+
+`uv run agentic-sdlc --help` lists them, with the exit codes: 0 success, 1 model request
+failed, 2 usage error, 3 configuration error, 4 invalid idea, 70 internal error,
+130 interrupted. Results aren't stored or shown in the dashboard yet. Details are in
+[architecture: CLI](docs/architecture.md#cli-stage-2).
 
 ### Development
 
@@ -271,7 +316,8 @@ not affected.
   ([ADR-0005](docs/adr/0005-deterministic-synthetic-data.md)).
 - **Illustrative costs:** token counts are simulated, and costs use illustrative prices of
   $3 per million input tokens and $15 per million output tokens. They are not billing data.
-- **No live agents:** nothing on the dashboard is produced by an AI model yet.
+- **No live agents in the dashboard:** nothing on the dashboard is produced by an AI model
+  yet. The command-line requirements agent's results aren't stored.
 - **Read-only:** approvals are displayed, not actionable.
 - **Demo scale:** metrics are aggregated in Python, which suits the demo dataset; larger
   live datasets will need SQL aggregation and additional indexes.
@@ -280,7 +326,8 @@ not affected.
 
 - **Read-only by construction:** only `GET` routes; every request uses a read-only database
   connection; write methods return `405`.
-- **No secrets:** the demo needs no API key or credentials.
+- **No secrets:** the demo needs no API key or credentials. The command-line agent reads
+  its credential from `ant auth login` or a git-ignored `.env`, and never prints or logs it.
 - **Strict Content-Security-Policy:** scripts and styles only from the application itself; no
   inline scripts or styles, no third-party CDNs, no `eval`; framing denied. Additional
   security headers on every response.
@@ -303,12 +350,13 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 
 | Area | Status |
 |---|---|
-| Project foundation: tooling, package layout, ADRs | In progress (CLI and API-key settings deferred to live agents) |
+| Project foundation: tooling, package layout, ADRs, CLI `check`, settings | In progress (remaining items delivered in Stage 2) |
 | Demo dashboard (Stage 1B): overview, runs, run details, agents, workflow, artifacts, about | Implemented |
 | Documentation: README, architecture, ADRs | Implemented |
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
-| Live agents: LLM client, tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 2–8) |
+| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; live integration test next) |
+| Live agents: tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 3–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 
 The full plan, with objectives and definitions of done for each stage, is in

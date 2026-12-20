@@ -34,6 +34,7 @@ def result(**overrides: Any) -> AgentResult:
         "prompt_version": "requirements-v1",
         "text": "As a reader, I want a wishlist...",
         "model": "claude-haiku-5-5",
+        "stop_reason": StopReason.END_TURN,
         "usage": USAGE,
     }
     values.update(overrides)
@@ -109,12 +110,31 @@ class TestAgentResult:
         res = result(
             text=response.text,
             model=response.model,
+            stop_reason=response.stop_reason,
             usage=response.usage,
             request_id=response.request_id,
         )
         assert (res.text, res.model, res.request_id) == (response.text, "claude-haiku-5-5", "req_1")
         assert res.usage == USAGE
         assert res.usage.total_tokens == 12
+
+    @pytest.mark.parametrize("reason", [StopReason.END_TURN, StopReason.STOP_SEQUENCE])
+    def test_accepts_the_usable_stop_reasons(self, reason: StopReason) -> None:
+        assert result(stop_reason=reason).stop_reason is reason
+
+    def test_stop_reason_text_becomes_the_enum(self) -> None:
+        assert result(stop_reason="stop_sequence").stop_reason is StopReason.STOP_SEQUENCE
+
+    @pytest.mark.parametrize("reason", [StopReason.REFUSAL, StopReason.MAX_TOKENS])
+    def test_rejects_stop_reasons_that_must_be_raised_as_errors(self, reason: StopReason) -> None:
+        with pytest.raises(ValidationError, match="must be raised as an error"):
+            result(stop_reason=reason)
+
+    def test_stop_reason_is_required(self) -> None:
+        values = result().model_dump()
+        del values["stop_reason"]
+        with pytest.raises(ValidationError, match="stop_reason"):
+            AgentResult(**values)
 
     def test_role_text_becomes_the_existing_agent_role_enum(self) -> None:
         assert result(role="requirements_agent").role is AgentRole.REQUIREMENTS

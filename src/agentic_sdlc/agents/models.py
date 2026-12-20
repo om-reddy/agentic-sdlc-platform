@@ -10,16 +10,18 @@ Conventions, shared with the LLM and domain models:
 - Every limit is validated when a model is created.
 """
 
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_sdlc.domain.models import AgentRole
 from agentic_sdlc.llm.models import (
     MAX_OUTPUT_TOKENS,
+    USABLE_STOP_REASONS,
     ModelId,
     ReasoningEffort,
     ResponseText,
+    StopReason,
     TokenUsage,
 )
 
@@ -62,5 +64,16 @@ class AgentResult(_AgentModel):
     prompt_version: PromptVersion
     text: ResponseText  # kept exactly as the model wrote it; only all-blank text is rejected
     model: ModelId  # the model that answered, as reported by the provider
+    stop_reason: StopReason  # why the model stopped: only a usable reason (see below)
     usage: TokenUsage
     request_id: str | None = None  # the provider's request ID, for logs and support
+
+    @model_validator(mode="after")
+    def _check_stop_reason(self) -> Self:
+        # The same rule as LLMResponse: a refusal or truncated answer is an error, never a result.
+        if self.stop_reason not in USABLE_STOP_REASONS:
+            raise ValueError(
+                f"stop reason {self.stop_reason.value!r} must be raised as an error, "
+                "not returned as a result"
+            )
+        return self

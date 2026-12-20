@@ -52,15 +52,10 @@ from agentic_sdlc.llm.models import (
     StopReason,
     TokenUsage,
 )
+from agentic_sdlc.llm.settings import (
+    EFFORT_SUPPORTED_MODELS as EFFORT_SUPPORTED_MODELS,  # defined in settings; re-exported
+)
 from agentic_sdlc.llm.settings import AnthropicSettings, unsupported_variables
-
-EFFORT_SUPPORTED_MODELS: frozenset[str] = frozenset({"claude-haiku-5-5"})
-"""Models verified to accept every ``ReasoningEffort`` level (``low`` to ``max``).
-
-Maintained by hand (ADR-0008). Claude Haiku 5.5 accepts ``low`` through ``max``, with
-``medium`` as its default, per Anthropic's official Effort and Claude Haiku 5.5 documentation
-(platform.claude.com, checked 2026-12-17).
-"""
 
 _TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
 

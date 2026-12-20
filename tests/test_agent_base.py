@@ -113,9 +113,14 @@ class TestResult:
             prompt_version="echo-v1",
             text=response.text,
             model="claude-haiku-5-5",
+            stop_reason=StopReason.END_TURN,
             usage=response.usage,
             request_id="req_123",
         )
+
+    def test_copies_the_stop_reason_from_the_response(self) -> None:
+        fake = FakeLLMClient([llm_response(stop_reason=StopReason.STOP_SEQUENCE)])
+        assert make_agent(fake).run(TASK).stop_reason is StopReason.STOP_SEQUENCE
 
     def test_reports_the_model_that_answered_not_the_one_requested(self) -> None:
         fake = FakeLLMClient([llm_response(model="claude-haiku-5-5-20261201")])
