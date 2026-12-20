@@ -10,7 +10,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings deferred to live agent integration |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
-| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings and Anthropic adapter added; no live agent yet; CI (item 6) delivered early in Stage 1B, Milestone G |
+| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent and requirements agent added (tested offline only); CLI command and opt-in live integration test not started; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
@@ -120,8 +120,8 @@ mypy pass; no page implies that live agents are running.
 
 **What we will build:**
 1. An `LLMClient` interface, with an Anthropic implementation and a `FakeLLMClient` for tests.
-2. A simple `Agent` class: a system prompt, a role and one call.
-3. A requirements agent that turns a one-line idea into user stories (plain text for now).
+2. A simple `Agent` class: a system prompt, a role and one call. *Done in Step 5: `SDLCBaseAgent`.*
+3. A requirements agent that turns a one-line idea into user stories (plain text for now). *Done in Step 5: `RequirementsAgent`, tested offline only.*
 4. Error handling: timeouts, retries and clear error messages.
 5. Capture token usage from every response.
 6. GitHub Actions CI: lint, type check and unit tests on every push and pull request. *Delivered early in Stage 1B, Milestone G: `.github/workflows/ci.yml`.*
@@ -143,8 +143,22 @@ model, base URL, timeout, retries, `max_tokens` and effort, plus API key handlin
 credential variables. Step 4 added `AnthropicClient`, the Anthropic implementation of
 `LLMClient` (completing item 1). It's the only application module that imports the SDK, and
 it's tested offline against a mock HTTP transport, with test fixtures that remove
-`ANTHROPIC_*` variables and block non-local network connections. No agent code or real API
-call exists yet.
+`ANTHROPIC_*` variables and block non-local network connections.
+
+Step 5 added the `agentic_sdlc.agents` package (items 2 and 3):
+- `SDLCBaseAgent`, a base class whose `run()` makes exactly one logical LLM request;
+- the `ModelOptions` and `AgentResult` models, and `AgentInputError`;
+- `RequirementsAgent`, which:
+  - validates the idea before any request (3 to 500 characters, one line, no control,
+    invisible or text-direction control characters, no `<idea>` tags);
+  - sends it inside `<idea>` tags, with the prompt `requirements-v1` pinned by SHA-256 in
+    the tests;
+  - returns the model's plain text unparsed.
+
+It's tested offline with `FakeLLMClient` only. No real API call has been made, and nothing
+runs the agent yet. Still to do in Stage 2: the `ask` CLI command (with token usage shown)
+and the opt-in integration test against the real API. See
+[Agents](architecture.md#agents-stage-2).
 
 ---
 

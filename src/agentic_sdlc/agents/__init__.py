@@ -8,10 +8,13 @@ services or storage.
 from agentic_sdlc.agents.base import SDLCBaseAgent
 from agentic_sdlc.agents.errors import AgentInputError
 from agentic_sdlc.agents.models import AgentResult, ModelOptions
+from agentic_sdlc.agents.requirements import InvalidIdeaError, RequirementsAgent
 
 __all__ = [
     "AgentInputError",
     "AgentResult",
+    "InvalidIdeaError",
     "ModelOptions",
+    "RequirementsAgent",
     "SDLCBaseAgent",
 ]

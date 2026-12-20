@@ -78,6 +78,7 @@ def test_the_package_has_the_expected_modules() -> None:
         "base.py",
         "errors.py",
         "models.py",
+        "requirements.py",
     ]
 
 

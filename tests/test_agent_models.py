@@ -161,6 +161,8 @@ class TestBothModels:
         assert set(agents.__all__) == {
             "AgentInputError",
             "AgentResult",
+            "InvalidIdeaError",
             "ModelOptions",
+            "RequirementsAgent",
             "SDLCBaseAgent",
         }
