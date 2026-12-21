@@ -276,14 +276,26 @@ the SDK.
 - **Test safety:** `tests/conftest.py` removes every `ANTHROPIC_*` variable and blocks
   connections and name lookups for non-local addresses in every test not marked
   `integration`. Adapter tests use `httpx2.MockTransport`, so no request leaves the process.
+  Tests marked `integration` are exempt from both protections, so the same file skips them
+  during collection unless `AGENTIC_SDLC_RUN_INTEGRATION` is exactly `1`; any other value,
+  such as `true`, skips them too.
+- **Live integration test:** `tests/test_live_requirements_agent.py` holds the only test
+  marked `integration`. It runs `RequirementsAgent` once through the real `AnthropicClient`,
+  with the application's own settings and credentials, and checks the structure of the
+  result, never its wording. It makes at most one logical LLM completion request, with SDK
+  retries disabled, and asks for at most 4,000 output tokens. Console sign-in may add other
+  network traffic: the SDK refreshes an expiring access token with a separate request. If the
+  test fails, it reports only fixed messages: no prompt, model output or credential. It has
+  passed once, run by hand with Console sign-in.
 
 ## Agents (Stage 2)
 
 The `agentic_sdlc.agents` package
 ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)) contains one agent so far,
 `RequirementsAgent`. The `agentic-sdlc ask` command runs it (see [CLI](#cli-stage-2)); no
-orchestrator or storage code calls it, and its results aren't stored. Its tests use
-`FakeLLMClient` only, so no test has run it against a live model.
+orchestrator or storage code calls it, and its results aren't stored. The ordinary tests use
+`FakeLLMClient` only. Against the real API, one `ask` and one run of the opt-in live
+integration test, both started by hand, have succeeded.
 
 The package exports `SDLCBaseAgent`, `ModelOptions`, `AgentResult`, `AgentInputError`,
 `RequirementsAgent` and `InvalidIdeaError`.
@@ -452,8 +464,8 @@ U+FE0F; non-breaking spaces inside the idea; the bidirectional marks LRM, RLM an
   and the dashboard doesn't show agent output.
 - **No live-model guarantee.** Tests check what is sent and how responses and errors are
   handled, not what a real model writes. Whether a model follows the prompt hasn't been
-  measured: no call to the real API has been made, and the opt-in integration test doesn't
-  exist yet.
+  measured: one live `ask` and one live integration test run succeeded, but two runs aren't a
+  measurement. Of the text itself, the live test checks only that it has the four sections.
 - **Tokens, not costs.** The CLI reports token counts for every run, but no dollar cost, and
   no budget stops a run. Cost accounting and budgets are Stage 8.
 
@@ -694,10 +706,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 Following the [roadmap](roadmap.md):
 
-1. An opt-in integration test that runs the requirements agent against the real API. The
-   provider-neutral LLM client, the fake client, the agent and the CLI already exist.
-2. Workspace-restricted tools, structured outputs and a persistent orchestrator writing
+1. Workspace-restricted tools, structured outputs and a persistent orchestrator writing
    `live` records.
-3. Specialized agents, automated review and testing, human approval gates, observability
+2. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
-4. Approval actions in the dashboard, with authentication.
+3. Approval actions in the dashboard, with authentication.

@@ -211,6 +211,14 @@ uv run ruff check          # linting
 uv run mypy                # type checking
 ```
 
+One further test runs the requirements agent against the real Anthropic API, with at most
+one **billed** completion request. It's skipped unless you opt in, and CI never runs it. It
+uses the same credentials as the [command line](#command-line-requirements-agent):
+
+```bash
+AGENTIC_SDLC_RUN_INTEGRATION=1 uv run pytest tests/test_live_requirements_agent.py -v
+```
+
 The tests cover domain validation, the repository, the synthetic data generator, every
 metric (against hand-built data and against known values from the default demo data), every
 page, input validation, security headers, read-only behaviour and escaping of untrusted
@@ -355,7 +363,7 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 | Documentation: README, architecture, ADRs | Implemented |
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
-| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; live integration test next) |
+| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; one manual live `ask` and one run of the opt-in live integration test succeeded) |
 | Live agents: tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 3–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 

@@ -10,7 +10,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 |---|---|---|---|
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
-| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added (tested offline only); opt-in live integration test not started; CI (item 6) delivered early in Stage 1B, Milestone G |
+| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ⬜ Not started | |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
@@ -122,7 +122,7 @@ mypy pass; no page implies that live agents are running.
 **What we will build:**
 1. An `LLMClient` interface, with an Anthropic implementation and a `FakeLLMClient` for tests.
 2. A simple `Agent` class: a system prompt, a role and one call. *Done in Step 5: `SDLCBaseAgent`.*
-3. A requirements agent that turns a one-line idea into user stories (plain text for now). *Done in Step 5: `RequirementsAgent`, tested offline only.*
+3. A requirements agent that turns a one-line idea into user stories (plain text for now). *Done in Step 5: `RequirementsAgent`.*
 4. Error handling: timeouts, retries and clear error messages. *Done in Steps 2, 4 and 6: typed errors, SDK retries and timeouts, fixed messages and distinct CLI exit codes.*
 5. Capture token usage from every response. *Done in Steps 4 and 6: the CLI prints token usage and writes it to the run log.*
 6. GitHub Actions CI: lint, type check and unit tests on every push and pull request. *Delivered early in Stage 1B, Milestone G: `.github/workflows/ci.yml`.*
@@ -156,7 +156,7 @@ Step 5 added the `agentic_sdlc.agents` package (items 2 and 3):
     the tests;
   - returns the model's plain text unparsed.
 
-It's tested offline with `FakeLLMClient` only.
+Its ordinary tests run offline with `FakeLLMClient`.
 
 Step 6 added the `agentic-sdlc` command (`agentic_sdlc.cli`), the composition root:
 - `ask` runs the requirements agent once and prints the requirements, with terminal controls
@@ -168,9 +168,19 @@ Step 6 added the `agentic-sdlc` command (`agentic_sdlc.cli`), the composition ro
 - distinct exit codes, and rejection of SDK variables that would log prompts;
 - `AgentResult` gained `stop_reason`, and `.env.example` was added with a placeholder only.
 
-The CLI is tested offline through an injected `FakeLLMClient`; no real API call has been
-made. Still to do in Stage 2: the opt-in integration test against the real API. See
+The CLI is tested offline through an injected `FakeLLMClient`. See
 [CLI](architecture.md#cli-stage-2).
+
+Step 7 covers live use of the real API:
+- **Manual check, done:** one live `ask`, run by hand with Console sign-in, succeeded.
+- **Opt-in switch, done:** tests marked `integration` are skipped unless
+  `AGENTIC_SDLC_RUN_INTEGRATION` is exactly `1`.
+- **Live integration test, done:** at most one LLM completion request, with SDK retries
+  disabled, through `RequirementsAgent` and `AnthropicClient`, checking the result's
+  structure. It has passed once, run by hand with Console sign-in.
+
+The ordinary test suite and CI stay offline. Still to do in Stage 2: a pull request with
+passing CI for Steps 5 to 7.
 
 ---
 
