@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | ⬜ Not started | |
+| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); no code yet |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -51,6 +51,7 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 | Demo data | Deterministic synthetic data for a fictional company | [ADR-0005](adr/0005-deterministic-synthetic-data.md) |
 | Implementation order | Dashboard first (Stage 1B), then live agents | [ADR-0006](adr/0006-dashboard-first-sequence.md) |
 | Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | [ADR-0008](adr/0008-llm-client-without-agent-framework.md) |
+| Agent tools and sandbox | Our own bounded tool-use loop; read-only tools on a disposable project copy; validated output saved by the application | [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) |
 | Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Public demo hosting | Render Free web service, native Python runtime, deployed from `main` after CI passes | [ADR-0007](adr/0007-render-free-web-service-deployment.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
@@ -193,15 +194,21 @@ passing CI for Steps 5 to 7.
 2. A tool-use loop: the model requests a tool, we run it, we return the result, and we repeat until done or the iteration limit is reached.
 3. Workspace-restricted file tools (`list_files`, `read_file`, `write_file`). Every file tool is restricted to the designated workspace directory: each requested path is resolved to its real location and rejected if it falls outside the workspace. This blocks both:
    - path traversal (for example `../../.env` or an absolute path such as `/etc/hosts`)
-   - symlink escapes (a link inside the workspace that points to a location outside it).
-4. Structured output: the requirements agent returns user stories as a validated Pydantic model, retrying once on invalid output.
-5. Hard limits: maximum loop iterations and maximum tokens per call.
+   - symlink escapes (a link inside the workspace that points to a location outside it). Every symlink is rejected, even one that stays inside.
 
-**Key concepts:** tool use (function calling), the agent loop, JSON Schema generated from Pydantic, output validation and retry, path traversal attacks, allowlists, why agents need termination limits.
+   `write_file` is built and tested, but granted to no agent in this stage.
+4. Structured output: the requirements agent returns user stories as a validated Pydantic model, with at most one content correction on invalid output.
+5. Hard limits: maximum model requests, tool calls, tool-result size, estimated tokens and time per run, and maximum output tokens per call.
 
-**Demonstration:** the requirements agent reads the Acme Bookstore code and writes `requirements.json` in the workspace. An attempt to read `../../.env` is blocked and logged, and so is an attempt to read through a symlink that points outside the workspace.
+**Key concepts:** tool use (function calling), the agent loop, JSON Schema generated from Pydantic, output validation and one-time content correction, path traversal attacks, allowlists, why agents need termination limits.
 
-**Definition of done:** every file tool has automated tests covering allowed paths inside the workspace, path traversal attempts and symlink escapes, and all blocked cases are rejected and logged; invalid model output is handled without crashing; an ADR records the sandbox design.
+**Demonstration:** the requirements agent reads the Acme Bookstore code, and the application saves its validated result as `requirements.json`, outside the project copy that the tools can see. An attempt to read `../../.env` is blocked and logged, and so is an attempt to read through a symlink that points outside the workspace.
+
+**Definition of done:** every file tool has automated tests covering allowed paths inside the workspace, path traversal attempts and symlink escapes, and all blocked cases are rejected and logged; invalid model output is handled without crashing. The design deliverable, an ADR for the sandbox, is already complete: [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) (Accepted).
+
+**Progress:**
+- **Design, done:** [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) (Accepted) covers the tool-use loop, its limits, structured output and the workspace sandbox.
+- **Implementation and testing, not started:** items 1 to 5 and their automated tests remain. No Stage 3 code exists yet.
 
 ---
 
@@ -230,7 +237,7 @@ passing CI for Steps 5 to 7.
 
 **What we will build:**
 1. An architecture agent: produces a design note and task list from the approved requirements (read-only tools).
-2. A coding agent: implements the tasks in the workspace (read and write tools).
+2. A coding agent: implements the tasks in the workspace (read and write tools). Write access first needs stronger file operations or operating-system isolation, recorded in its own ADR (see [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)).
 3. Extend the Stage 4 workflow: intake → requirements → architecture → coding.
 4. Prompts stored as versioned files, separate from code.
 5. Tool permissions per agent, enforced by the orchestrator.
@@ -251,7 +258,7 @@ passing CI for Steps 5 to 7.
 **What we will build:**
 1. A review agent that returns structured findings (file, line, severity, explanation).
 2. A test agent that writes pytest tests for the new feature.
-3. A `run_tests` tool: a fixed command with no shell, inside the workspace, with a timeout and a minimal, allowlisted environment that excludes API keys and platform settings. This is the first permission expansion, so it needs its own ADR.
+3. A `run_tests` tool: a fixed command with no shell, inside the workspace, with a timeout and a minimal, allowlisted environment that excludes API keys and platform settings. This is the first tool that executes generated code, which is a permission expansion, so it needs its own ADR (see [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)).
 4. A coding ↔ review feedback loop with a maximum number of rounds.
 5. Deterministic checks (Ruff, tests) alongside LLM review.
 6. A small evaluation set of fictional tasks, with a pass-rate report.
