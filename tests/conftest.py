@@ -47,6 +47,26 @@ def client(settings: WebSettings) -> Iterator[TestClient]:
         yield test_client
 
 
+# --- ADR-0008 opt-in switch: integration tests are skipped unless explicitly enabled ---------
+
+RUN_INTEGRATION_VARIABLE = "AGENTIC_SDLC_RUN_INTEGRATION"
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip every test marked ``integration`` unless the opt-in variable is exactly ``1``.
+
+    pytest calls this hook once, after collecting the tests and before running any. Skipped
+    tests run neither their body nor their fixtures. The comparison is deliberately exact:
+    these tests use real credentials and billed requests, so an unclear value means "no".
+    """
+    if os.environ.get(RUN_INTEGRATION_VARIABLE) == "1":
+        return
+    skip = pytest.mark.skip(reason=f"integration test: set {RUN_INTEGRATION_VARIABLE}=1 to run it")
+    for item in items:
+        if item.get_closest_marker("integration"):
+            item.add_marker(skip)
+
+
 # --- ADR-0008 safety fixtures: normal test runs cannot use real credentials or the network ---
 
 _LOCAL_HOSTS = {"localhost", "localhost.localdomain"}
