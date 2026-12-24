@@ -21,6 +21,7 @@ and cost.
 
 - [Problem and vision](#problem-and-vision)
 - [What is implemented](#what-is-implemented)
+- [Requirements traceability](#requirements-traceability)
 - [Screenshots](#screenshots)
 - [Architecture](#architecture)
 - [Technology stack](#technology-stack)
@@ -47,6 +48,8 @@ This project explores those questions by building a multi-agent SDLC platform wi
   Review → Test → Release
 - **specialized agents** with least-privilege tools, and **human approval gates** for
   high-risk decisions
+- **end-to-end requirements traceability**: every design decision, code change, test, review
+  and approval linked to the requirement that caused it ([status](#requirements-traceability))
 - **observability**: every agent step, tool call, token count and estimated cost recorded
 - a **dashboard** that makes delivery performance and agent behaviour visible.
 
@@ -67,6 +70,22 @@ schema that live runs will use ([ADR-0006](docs/adr/0006-dashboard-first-sequenc
 
 All metrics are calculated from the database by tested service functions; none are
 hardcoded. Every page labels its data as simulated.
+
+## Requirements traceability
+
+A core objective of the platform is to answer two questions for any feature: *what was built
+and tested for this requirement?* and *which requirement justifies this change?*
+
+| Capability | Status |
+|---|---|
+| Validated requirements model: labelled user stories (`US1`), acceptance criteria and assumptions (`A1`), with checked references from criteria to assumptions | **Implemented**, tested offline; no agent uses it yet |
+| Requirements agent that returns this model | Planned (Stage 3) |
+| Stored, versioned requirements that keep their identity across runs | Planned (Stage 4) |
+| Designs, code changes, tests, reviews and approvals linked to stories | Planned (Stages 5 to 7) |
+| Requirements Traceability Matrix in the dashboard | Planned (Stage 9) |
+
+See [Requirements traceability](docs/architecture.md#requirements-traceability) in the
+architecture document for the design and its current limits.
 
 ## Screenshots
 

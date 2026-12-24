@@ -54,7 +54,7 @@ models are shared by every layer.
 
 | Layer | Package | Responsibility |
 |---|---|---|
-| Domain | `agentic_sdlc.domain` | Immutable Pydantic models and enums for feature requests, runs, stage executions, agent events, approval decisions and artifacts. No I/O. |
+| Domain | `agentic_sdlc.domain` | Immutable Pydantic models and enums for feature requests, runs, stage executions, agent events, approval decisions and artifacts (`models.py`). Structured requirements with strict validation: `Requirements`, `UserStory`, `AcceptanceCriterion` and `Assumption` (`requirements.py`), not used by an agent yet; see [Requirements traceability](#requirements-traceability). No I/O. |
 | Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema and versioning (`schema.py`), and `WorkflowRepository` (`repository.py`), the only module that contains SQL. |
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
@@ -142,6 +142,92 @@ Service modules and what they calculate:
 
 Calculations are pure functions tested with small hand-built inputs and with known values
 from the default demo data.
+
+## Requirements traceability
+
+**Principle:** every artifact the platform produces should be traceable to the requirement
+that caused it, and every requirement to the artifacts that satisfy it. Agents can produce
+plausible work that nobody asked for, or miss work that somebody did. Explicit links make both
+visible.
+
+**Status:** only the foundation exists. The requirements models are implemented and tested, but
+no agent produces them yet, and no other artifact refers to them.
+
+### Foundation (implemented)
+
+`agentic_sdlc.domain.requirements` defines the validated content of one requirements artifact
+([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md), section 5):
+
+| Element | Identifier | Rules |
+|---|---|---|
+| `UserStory` | `US1` to `US99` | Unique within the artifact. Has at least one acceptance criterion |
+| `Assumption` | `A1` to `A99` | Unique within the artifact |
+| `AcceptanceCriterion` | None; identified by its story and position | Lists the assumptions it depends on. Each must exist, with no repeats |
+
+- **Story identifiers** give later artifacts a short, unambiguous way to refer to a story within
+  one requirements artifact.
+- **Assumption references** record which criteria rest on something the idea didn't state. If an
+  assumption proves wrong, the affected criteria and stories can be found by lookup.
+- Broken or ambiguous references are rejected during validation, so later stages can rely on
+  them. Whether the content is *correct* still needs human review.
+
+### Planned links
+
+```mermaid
+flowchart LR
+    req["Requirements<br/>US1, A1<br/>(model implemented)"]
+    design["Design decisions<br/>and tasks"]
+    code["Code changes"]
+    tests["Tests"]
+    review["Review findings"]
+    approval["Approvals"]
+
+    req -.-> design -.-> code -.-> tests
+    code -.-> review
+    req -.-> tests
+    review -.-> approval
+    tests -.-> approval
+```
+
+Dashed links are planned. Each later artifact will record the story identifiers it addresses:
+
+| Artifact | Planned reference | Stage |
+|---|---|---|
+| Architecture | Stories each design decision and task addresses | 5 |
+| Implementation | Stories, through its task, that each code change implements | 5 |
+| Testing | Story and acceptance criterion each test verifies | 6 |
+| Review | Stories each finding affects | 6 |
+| Approval | The exact requirements version and artifacts that were approved | 7 |
+
+### What the links will support (planned)
+
+| Capability | Question it answers |
+|---|---|
+| **Bidirectional traceability** | Forward: what was designed, built and tested for `US1`? Backward: which story justifies this change? |
+| **Coverage analysis** | Which stories or criteria have no design, code or passing test? |
+| **Change-impact analysis** | If a story or assumption changes, which artifacts must be revisited? |
+| **Scope control** | Which changes trace to no story, and should be questioned or removed? |
+| **Quality assurance** | Is each acceptance criterion verified, and are review findings on its story resolved? |
+| **Release readiness** | Is every story in scope implemented, tested, reviewed and approved? |
+
+A link shows that an artifact *claims* to address a story, not that it does so correctly. Tests
+and human review remain the evidence.
+
+### Current limitations
+
+- **Identifiers are local to one artifact.** `US1` in one requirements artifact is unrelated to
+  `US1` in another, even for the same idea. A reference from outside must also name the artifact.
+- **Deferred to later stages:** identity across runs, versioning, and how links to downstream
+  artifacts are stored. Stage 4 starts with identity and versioning.
+- **Two Pydantic methods skip validation:** `model_construct()` and `model_copy(update=...)` can
+  create invalid requirements. Application code must not use them on these models; to change
+  one, validate the complete new data. No automated check enforces this yet.
+- **Raw validation errors aren't safe to log or display.** `hide_input_in_errors` removes
+  rejected values from the error text, but `errors()` and `json()` still contain them, and the
+  name of an unexpected field, which a model can choose, appears everywhere, including the
+  error location. Sanitized correction messages are a later part of Stage 3.
+- **An extra error is possible.** If every criterion in a story is invalid, Pydantic also
+  reports the list as `too_short`.
 
 ## LLM boundary contract (Stage 2)
 
@@ -693,6 +779,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
 - No live agent execution in the dashboard: every run, event, token count and artifact is
   synthetic, and costs use illustrative prices. `RequirementsAgent` runs only from the command
   line, and its results aren't stored (see [CLI](#cli-stage-2)).
+- Requirements traceability has only its foundation: a validated model that no agent or stored
+  artifact uses yet (see [Requirements traceability](#requirements-traceability)).
 - No authentication, and therefore no approval actions in the dashboard yet.
 - Metrics aggregate rows in Python. This is suitable for demo scale; large live datasets will
   need SQL aggregates and additional indexes.
@@ -710,4 +798,5 @@ Following the [roadmap](roadmap.md):
    `live` records.
 2. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
-3. Approval actions in the dashboard, with authentication.
+3. Approval actions in the dashboard, with authentication, and a Requirements Traceability
+   Matrix.

@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); no code yet |
+| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); Step 1 done: structured requirements models added and tested offline, not used by an agent yet |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -55,6 +55,22 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 | Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Public demo hosting | Render Free web service, native Python runtime, deployed from `main` after CI passes | [ADR-0007](adr/0007-render-free-web-service-deployment.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
+
+## Requirements traceability across stages
+
+Traceability from requirement to release is a core architectural principle, built up stage by
+stage. The design is in
+[architecture.md](architecture.md#requirements-traceability). Only the first row is implemented,
+in part.
+
+| Stage | What it adds to traceability | Status |
+|---|---|---|
+| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | 🟨 Models done; agent not started |
+| 4 | Requirements stored as a run artifact, with an identity and version that later artifacts can refer to | ⬜ Not started |
+| 5 | Design decisions, tasks and code changes that record the stories they address | ⬜ Not started |
+| 6 | Tests linked to acceptance criteria, review findings linked to stories, and coverage gaps reported | ⬜ Not started |
+| 7 | Approvals tied to an exact requirements version; a changed requirement shows which approvals to revisit | ⬜ Not started |
+| 9 | A Requirements Traceability Matrix in the dashboard | ⬜ Not started |
 
 ---
 
@@ -208,7 +224,8 @@ passing CI for Steps 5 to 7.
 
 **Progress:**
 - **Design, done:** [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) (Accepted) covers the tool-use loop, its limits, structured output and the workspace sandbox.
-- **Implementation and testing, not started:** items 1 to 5 and their automated tests remain. No Stage 3 code exists yet.
+- **Step 1, done:** the `Requirements` domain model that item 4 will return, with labelled stories and assumptions, strict validation, named error types and offline tests. No agent uses it yet.
+- **Remaining:** items 1, 2, 3 and 5, and the rest of item 4: the output schema, the agent's use of the model and the content correction.
 
 ---
 
@@ -325,6 +342,7 @@ passing CI for Steps 5 to 7.
 1. A small web app (framework chosen at the start of this stage via ADR; FastAPI with server-rendered templates is the leading option). *Decided early in Stage 1B: [ADR-0001](adr/0001-python-application-stack.md).*
 2. Pages: run list, run detail (timeline, artifacts, diffs, costs) and pending approvals.
 3. Approve and reject actions, using the same core logic as the CLI.
+4. A Requirements Traceability Matrix: one row per user story, showing its linked design, code changes, tests, review findings and approvals, with gaps highlighted. It needs the links added in Stages 4 to 7.
 
 **Key concepts:** HTTP basics, routes and templates, separating the UI from core logic, basic web security (form protection, local-only access).
 
@@ -336,6 +354,7 @@ passing CI for Steps 5 to 7.
 with timeline, artifacts, diffs and illustrative costs), showing simulated data. Pending
 approvals and the approve and reject actions (item 3) are not started; they need
 authentication and their own ADR (see [ADR-0004](adr/0004-read-only-dashboard-security.md)).
+The Requirements Traceability Matrix (item 4) is not started.
 
 ---
 
