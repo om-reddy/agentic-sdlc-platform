@@ -61,6 +61,7 @@ models are shared by every layer.
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits, including an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result with one logical LLM request: the `SDLCBaseAgent` base class (`base.py`), the agent models `ModelOptions` and `AgentResult` (`models.py`), `AgentInputError` (`errors.py`) and the first agent, `RequirementsAgent` (`requirements.py`). See [Agents](#agents-stage-2). |
+| Workspace (Stage 3, in progress) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Not used by an agent, a tool or the CLI yet. See [Workspace](#workspace-stage-3). |
 | CLI (Stage 2, in progress) | `agentic_sdlc.cli` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads the settings, creates `AnthropicClient`, passes it to `RequirementsAgent`, prints the result and writes one JSON log record per `ask`. See [CLI](#cli-stage-2). |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
@@ -71,7 +72,8 @@ enforce. The agents package imports the provider-neutral `agentic_sdlc.llm` pack
 provider SDK, the web application, services or storage, which tests also enforce. The CLI
 imports only `agentic_sdlc.agents` and `agentic_sdlc.llm`. It imports the adapter only inside
 its default client factory, never at module level, and never imports the Anthropic SDK
-directly; tests enforce both.
+directly; tests enforce both. The workspace package imports only the standard library and
+Pydantic, and no other package uses it yet, which tests also enforce.
 
 ## Request and response flow
 
@@ -637,6 +639,181 @@ U+FE0F; non-breaking spaces inside the idea; the bidirectional marks LRM, RLM an
 - **Tokens, not costs.** The CLI reports token counts for every run, but no dollar cost, and
   no budget stops a run. Cost accounting and budgets are Stage 8.
 
+## Workspace (Stage 3)
+
+The `agentic_sdlc.workspace` package gives each run its own disposable copy of the fictional
+sample project, [`examples/acme-bookstore/`](../examples/acme-bookstore/README.md), and a safe
+place to save its result. It implements the workspace part of
+[ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md), section 6.
+
+**Implemented:** the package and its offline tests. **Planned:** the file tools, the agent loop, the
+CLI connection, settings from environment variables, and logging. Nothing uses the package yet.
+
+### Lifecycle
+
+```mermaid
+flowchart TD
+    start["create_run()"] --> check["Check .workspaces/<br/>real folder, yours, private"]
+    check --> copy["Copy the sample project<br/>within limits"]
+    copy --> work["Caller works<br/>run.files: list and read"]
+    work --> save["save_requirements()<br/>commit point: rename"]
+    save --> close["Close: project copy deleted,<br/>result kept"]
+    copy -->|"error or Ctrl+C"| discard["Close: whole run deleted"]
+    work -->|"error, Ctrl+C or nothing saved"| discard
+```
+
+A run is a *context manager*: a Python object used in a `with` block, whose cleanup code runs
+however the block ends. This is **resource lifecycle management**. The code that creates a folder
+also removes it, so callers can't forget.
+
+```python
+with WorkspaceManager(locate_project_root()).create_run() as run:
+    text = run.files.read_text("docs/product.md")
+    saved = run.save_requirements(requirements)  # a validated Requirements object
+```
+
+- After the block, `run` and `run.files` raise `WorkspaceClosedError`.
+- If cleanup fails, `run.cleanup_failed` is set. The run's own error is never replaced. If
+  preparation itself fails, only the preparation error is reported.
+- The saved file decides what is kept, not a flag in memory. If its presence can't be checked, the
+  run's folder is kept.
+- A second Ctrl+C during cleanup stops the cleanup and leaves the folder for a later one.
+
+### Modules
+
+| Module | Responsibility |
+|---|---|
+| `manager.py` | Run lifecycle, saving, retention cleanup |
+| `copying.py` | Copying the sample project within limits |
+| `files.py` | `ProjectFiles`, the read-only view |
+| `paths.py` | Rules for path text |
+| `descriptors.py` | Opening files and folders without following links; platform check |
+| `settings.py`, `errors.py` | Limits; errors with fixed messages |
+
+### Least privilege
+
+Tools will receive only `run.files`. This follows the **Interface Segregation Principle**: a caller
+depends only on the operations it needs. `ProjectFiles` can list and read. It has no write method and
+doesn't reveal where the copy is.
+
+It is also a **capability** in style: holding the object is what grants access to one project copy,
+and closing the run revokes it. No path or setting can widen it. Python can't enforce this, though.
+Code in the same process can reach private attributes or call `open()`. `ProjectFiles` is a restricted
+interface for our own tools, not a security boundary enforced by the operating system.
+
+### File access rules
+
+Several independent layers apply (**defense in depth**), so one mistake isn't enough to expose a file:
+
+| Threat | Control |
+|---|---|
+| `../../.env`, `/etc/hosts`, backslashes, control or invisible characters, paths over 500 characters | Refused as text, before anything is opened |
+| Hidden names such as `.env` | Never copied, and refused when requested |
+| Symlinks, including folders in the middle of a path | Every part is opened relative to the previous folder, without following links |
+| Hard links, which would make a private file look ordinary | Refused in the source and when reading |
+| Pipes, sockets and devices | Refused; pipes can't block the program |
+| A file swapped after it was checked | Type and link count are checked on the *opened* file, and the bytes read are limited |
+| Paths or contents in errors | Fixed messages and reason codes |
+
+**Races.** Checking a path and then opening it leaves a gap in which the path can change. This is a
+TOCTOU race ("time of check to time of use"). A folder descriptor closes the gap for links: it refers
+to an open folder itself, not to its name, so replacing a name can't redirect it. Tests swap files and
+folders at exactly that moment.
+
+**Entries found while copying.** Each entry is handled in this order:
+
+1. It counts toward the entry limit, even if it is then skipped.
+2. If its name starts with `.` or is exactly `__pycache__`, it is skipped by name alone. A skipped
+   symlink isn't followed, a skipped pipe isn't opened, and a skipped folder isn't entered.
+3. Folders are entered, up to 20 levels deep. Regular files with one name are copied.
+4. Anything else stops the copy, as does a name with unsafe characters.
+
+**Trust.** The project root and every folder above it are trusted and not checked. They hold the
+program's own code, so anyone who can change them already controls the program. `.workspaces/` must be
+a real folder owned by the current user with permissions `700`. Otherwise it is refused, not repaired.
+Folders are created with `700` and files with `600`. Extended access rules (ACLs) aren't checked.
+
+### Limits
+
+Limits on resources keep a mistake from filling the disk or the model's context (**resource
+governance**). The workspace owns these. The agent loop will own the limits on tool calls, blocked
+attempts and total tool content.
+
+| Setting | Default | Applied |
+|---|---|---|
+| `max_project_entries` | 500 | To files, folders and skipped names, while they are being found |
+| `max_project_bytes` | 5 MiB | To bytes actually copied |
+| `max_read_bytes` | 24 KiB | To one file; a larger file is refused, not cut short |
+| `max_listed_files` | 200 | To one listing, which reports that it was cut short |
+| `retention_days` | 30 | Minimum 1 |
+
+### Saving the result
+
+The result is written to a temporary file, flushed, and renamed to `output/requirements.json`. **The
+rename is the commit point.**
+
+| Failure | Outcome |
+|---|---|
+| Before the rename | `OutputSaveError`. No result, no leftover file. Saving can be tried again |
+| Flushing the folder after the rename | Saved. `flushed` is `False` |
+| Another process removes or replaces the file before the call returns | `OutputSaveError`. After the flush, the full path is looked up again and must lead to the file just written |
+| Ctrl+C after the rename | The interruption continues, and the result is kept |
+| Saving again after a success | `OutputSaveError`. The first result is unchanged |
+
+**Atomicity isn't durability.** The rename is atomic, so a reader sees either no result or the complete
+one. Whether it survives a power loss depends on the flushes. `flushed=True` means that the system
+accepted them. On macOS, the drive may still hold the data in its own cache.
+
+`save_requirements` accepts any Pydantic model, because this package can't import `Requirements`. The
+type rules out raw text, but doesn't prove that the model is the right one or that it was validated.
+The future CLI must enforce that contract by passing only a validated `Requirements` object.
+
+### Retention and concurrency
+
+`remove_expired` deletes run folders older than the retention period. It considers only real folders
+directly in `.workspaces/` that belong to the user and are named with 32 lowercase hexadecimal
+characters. It never follows a link, and an unrecognized entry is counted and left alone.
+
+- **It doesn't know whether a run is active.** One day is far longer than a normal run of minutes, but
+  it guarantees nothing: a process can be suspended for longer.
+- **If an active run is removed, it fails safely.** Listing, reading and saving raise errors, and no
+  partial result appears. Tests run a real cleanup before and during saving. The cost is one
+  repeated run.
+- **A success is true when it is reported, not forever.** `save_requirements` checks the file's path
+  last. A cleanup that had already judged the run expired could still delete it a moment later, even
+  before the `with` block ends. This needs a run that is older than the retention period, and another
+  `remove_expired` at that moment. Closing the gap completely would need a lock.
+- **No lock is used.** For one user running short commands, a lock would add states to handle without
+  protecting anything valuable. Reconsider this if runs become long, resumable (Stage 4) or shared.
+- **Runs at the same time are independent,** because each has its own random ID and copy.
+- **An abandoned run,** left by a crash, `kill` or power loss, stays until it expires.
+
+### Differences from ADR-0009
+
+Approved as stricter additions. ADR-0009 itself is unchanged.
+
+| Topic | ADR-0009 | Implemented | Reason |
+|---|---|---|---|
+| Staying inside the project | Resolve the real path and compare it | Open one folder at a time, without following links | Same containment, without the gap between check and open |
+| Hard links | Not mentioned | Refused | They can expose a file from outside |
+| Hidden names and `__pycache__` | Not mentioned for copying | Skipped | Secrets are never copied, and a stray `.DS_Store` doesn't break a run |
+| Size of the project | 500 files | 500 files, folders and skipped names | Empty folders can't bypass the limit |
+
+Write access still needs its own ADR, as ADR-0009 requires.
+
+### Isolation and platforms
+
+This is **application-level isolation**: our own code declines to open certain files. An
+**operating-system sandbox** would stop the whole process, even if the code had a bug. That is needed
+before generated code is run.
+
+- Another program running as the same user can still change a workspace during a run.
+- Prompt injection inside project files isn't addressed here.
+- macOS and Linux only. The required operations are checked first, and any other system is refused
+  before anything is created.
+- **Validation:** the tests have run on macOS only so far. CI will run them on Ubuntu Linux when a
+  pull request is opened.
+
 ## CLI (Stage 2)
 
 `agentic_sdlc.cli` (`cli.py`) is the `agentic-sdlc` command, built with the standard library's
@@ -807,6 +984,9 @@ Summarized from [ADR-0004](adr/0004-read-only-dashboard-security.md):
 - **Supply chain:** dependencies pinned in `uv.lock`; htmx vendored with its license and
   checksum; the Tailwind CLI download is verified against a published checksum.
 
+- **Workspace (Stage 3):** file access limited to a private, disposable project copy; not
+  connected to an agent yet. See [Workspace](#workspace-stage-3).
+
 Planned agent-side controls (workspace-restricted tools, least privilege per agent, secret
 redaction, prompt-injection tests, cost budgets) are described in the
 [roadmap](roadmap.md), Stages 3 to 8.
@@ -863,6 +1043,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
   line, and its results aren't stored (see [CLI](#cli-stage-2)).
 - Requirements traceability has only its foundation: a validated model that no agent or stored
   artifact uses yet (see [Requirements traceability](#requirements-traceability)).
+- The workspace isn't connected to an agent, a tool or the CLI yet, and it isn't an
+  operating-system sandbox (see [Workspace](#workspace-stage-3)).
 - No authentication, and therefore no approval actions in the dashboard yet.
 - Metrics aggregate rows in Python. This is suitable for demo scale; large live datasets will
   need SQL aggregates and additional indexes.

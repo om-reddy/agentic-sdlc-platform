@@ -383,6 +383,7 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
 | First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; one manual live `ask` and one run of the opt-in live integration test succeeded) |
+| Tools and structured outputs (Stage 3): requirements model, output schemas, [sample project](examples/acme-bookstore/README.md) and [workspace](docs/architecture.md#workspace-stage-3) | In progress (tested offline; not used by an agent yet) |
 | Live agents: tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 3–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 

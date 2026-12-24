@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); Steps 1 and 2 done: structured requirements models and provider-neutral output schemas, tested offline; not used by an agent yet |
+| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); Steps 1 to 3 done: structured requirements models, provider-neutral output schemas, and the sample project with its workspace, tested offline; not used by an agent yet |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -226,7 +226,9 @@ passing CI for Steps 5 to 7.
 - **Design, done:** [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) (Accepted) covers the tool-use loop, its limits, structured output and the workspace sandbox.
 - **Step 1, done:** the `Requirements` domain model that item 4 will return, with labelled stories and assumptions, strict validation, named error types and offline tests. No agent uses it yet.
 - **Step 2, done:** the provider-neutral output schema for item 4. `LLMRequest` can carry a schema generated from a Pydantic model, and the Anthropic adapter converts and sends it. Tested offline only; no agent uses it yet.
-- **Remaining:** items 1, 2, 3 and 5, and the rest of item 4: the agent's use of the model and schema, and the content correction.
+- **Step 3, done:** item 1, and the foundation for item 3: the sample project, and the `workspace` package with a private copy for each run, a read-only file view, atomic saving and 30-day retention. Tested offline only; no agent, tool or command uses it yet. See [Workspace](architecture.md#workspace-stage-3).
+- **Next, Step 4:** the provider-neutral contract for tool use, needed for item 2.
+- **Remaining:** items 2 and 5; the tools of item 3, including the write operation behind `write_file`; and the rest of item 4: the agent's use of the model and schema, and the content correction.
 
 ---
 
