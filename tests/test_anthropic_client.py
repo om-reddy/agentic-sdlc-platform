@@ -7,17 +7,21 @@ folder so the SDK cannot find a real ``ant auth login`` profile.
 """
 
 import json
+import logging
 import os
 import socket
-from collections.abc import Callable
+import traceback
+from collections.abc import Callable, Iterator
+from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import anthropic
 import httpx2
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from agentic_sdlc.domain.requirements import Requirements
 from agentic_sdlc.llm.anthropic_client import EFFORT_SUPPORTED_MODELS, AnthropicClient
 from agentic_sdlc.llm.client import LLMClient
 from agentic_sdlc.llm.errors import (
@@ -38,6 +42,7 @@ from agentic_sdlc.llm.models import (
     LLMMessage,
     LLMRequest,
     MessageRole,
+    OutputSchema,
     ReasoningEffort,
     StopReason,
     TokenUsage,
@@ -157,6 +162,7 @@ def ask(
     model: str = "claude-haiku-5-5",
     effort: ReasoningEffort | None = None,
     messages: tuple[LLMMessage, ...] | None = None,
+    output_schema: OutputSchema | None = None,
 ) -> LLMRequest:
     return LLMRequest(
         model=model,
@@ -164,6 +170,7 @@ def ask(
         messages=messages or (LLMMessage(role=MessageRole.USER, content=PROMPT_TEXT),),
         max_tokens=500,
         effort=effort,
+        output_schema=output_schema,
     )
 
 
@@ -240,6 +247,391 @@ class TestEffort:
 
     def test_supported_models_list_starts_with_haiku_5_5(self) -> None:
         assert frozenset({"claude-haiku-5-5"}) == EFFORT_SUPPORTED_MODELS
+
+
+class Closed(BaseModel):
+    """Base for test models: like the project's models, it forbids unlisted fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class Book(Closed):
+    title: str = Field(max_length=200)
+
+
+class TextMap(Closed):
+    notes: dict[str, str]
+
+
+class AnyMap(Closed):
+    notes: dict[str, Any]
+
+
+class OptionalMap(Closed):
+    notes: dict[str, int] | None
+
+
+class NestedMap(Closed):
+    pages: list[TextMap]
+
+
+class PatternMap(Closed):
+    notes: dict[Annotated[str, Field(pattern="^n")], str]
+
+
+class ExtraAllowed(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    title: str
+
+
+class ExtraNotForbidden(BaseModel):
+    title: str
+
+
+class EverySupportedFeature(Closed):
+    book: Book
+    books: list[Book] = Field(min_length=2, max_length=5)
+    subtitle: str | None = None
+    status: Literal["draft", "final"]
+    kind: Literal["book"]
+    published: date
+    pages: int = Field(ge=1, lt=5_000, multiple_of=2)
+    price: float = Field(gt=0, le=100)
+    tags: set[str]
+    code: str = Field(pattern="^B[0-9]+$")
+
+
+BOOK_SCHEMA = OutputSchema.from_model(Book)
+SENT_BOOK_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "title": "Book",
+        "properties": {
+            "title": {"type": "string", "title": "Title", "description": "{maxLength: 200}"}
+        },
+        "required": ["title"],
+        "additionalProperties": False,
+    },
+}
+
+
+def raw_schema(**keywords: Any) -> OutputSchema:
+    """A closed object with extra keywords that Pydantic would not normally generate."""
+    closed = {"type": "object", "properties": {}, "additionalProperties": False}
+    return OutputSchema(json_schema=json.dumps({**closed, **keywords}))
+
+
+def subschemas(value: Any) -> Iterator[dict[str, Any]]:
+    """Every schema in a sent schema, found without using the adapter's own code."""
+    yield value
+    children = [*value.get("$defs", {}).values(), *value.get("properties", {}).values()]
+    for child in [*children, *([value["items"]] if "items" in value else [])]:
+        yield from subschemas(child)
+
+
+class TestPlainTextRequestsAreUnchanged:
+    PLAIN_BODY = {
+        "model": "claude-haiku-5-5",
+        "system": "You write user stories.",
+        "messages": [{"role": "user", "content": PROMPT_TEXT}],
+        "max_tokens": 500,
+    }
+
+    def test_without_effort(self) -> None:
+        recorder = Recorder(ok())
+        make_client(recorder).complete(ask())
+        assert recorder.body == self.PLAIN_BODY
+
+    def test_with_effort(self) -> None:
+        recorder = Recorder(ok())
+        make_client(recorder).complete(ask(effort=ReasoningEffort.HIGH))
+        assert recorder.body == {**self.PLAIN_BODY, "output_config": {"effort": "high"}}
+
+
+class TestStructuredOutput:
+    def test_sends_the_schema_without_effort(self) -> None:
+        recorder = Recorder(ok())
+        make_client(recorder).complete(ask(output_schema=BOOK_SCHEMA))
+        assert recorder.body["output_config"] == {"format": SENT_BOOK_FORMAT}
+
+    def test_sends_the_schema_with_effort(self) -> None:
+        recorder = Recorder(ok())
+        request = ask(output_schema=BOOK_SCHEMA, effort=ReasoningEffort.LOW)
+        make_client(recorder).complete(request)
+        assert recorder.body["output_config"] == {"effort": "low", "format": SENT_BOOK_FORMAT}
+
+    def test_sends_only_the_schema_when_the_model_does_not_support_effort(self) -> None:
+        recorder = Recorder(ok(model="claude-unlisted"))
+        request = ask(
+            model="claude-unlisted", output_schema=BOOK_SCHEMA, effort=ReasoningEffort.LOW
+        )
+        make_client(recorder).complete(request)
+        assert recorder.body["output_config"] == {"format": SENT_BOOK_FORMAT}
+
+    def test_the_answer_is_returned_as_unvalidated_text(self) -> None:
+        text = '{"title": 5}'  # breaks the schema: checking it is the caller's job
+        recorder = Recorder(ok(content=[{"type": "text", "text": text}]))
+        assert make_client(recorder).complete(ask(output_schema=BOOK_SCHEMA)).text == text
+
+    @pytest.mark.parametrize(
+        ("stop_reason", "expected"),
+        [
+            ("max_tokens", LLMOutputTruncatedError),
+            ("refusal", LLMRefusalError),
+            ("schema_enforcement_failed", LLMResponseError),
+        ],
+    )
+    def test_incomplete_answers_are_errors(
+        self, stop_reason: str, expected: type[LLMError]
+    ) -> None:
+        recorder = Recorder(ok(stop_reason=stop_reason))
+        with pytest.raises(expected) as caught:
+            make_client(recorder).complete(ask(output_schema=BOOK_SCHEMA))
+        assert type(caught.value) is expected
+
+    def test_a_schema_the_provider_rejects_is_a_request_error(self) -> None:
+        recorder = Recorder(failure(400))
+        with pytest.raises(LLMRequestError) as caught:
+            make_client(recorder).complete(ask(output_schema=BOOK_SCHEMA))
+        assert caught.value.status_code == 400
+        assert_safe(caught.value)
+
+
+class TestRequirementsSchema:
+    """The real Requirements schema, as it would be sent. Proves nothing about the live API."""
+
+    SUPPORTED_KEYWORDS = {
+        "$defs",
+        "$ref",
+        "additionalProperties",
+        "description",
+        "items",
+        "minItems",
+        "properties",
+        "required",
+        "title",
+        "type",
+    }
+
+    def sent_schema(self) -> dict[str, Any]:
+        recorder = Recorder(ok())
+        request = ask(output_schema=OutputSchema.from_model(Requirements))
+        make_client(recorder).complete(request)
+        schema: dict[str, Any] = recorder.body["output_config"]["format"]["schema"]
+        return schema
+
+    def test_uses_only_supported_keywords(self) -> None:
+        for schema in subschemas(self.sent_schema()):
+            assert set(schema) <= self.SUPPORTED_KEYWORDS
+            assert schema.get("minItems", 0) in (0, 1)
+
+    def test_every_object_is_closed_and_requires_every_field_in_order(self) -> None:
+        objects = [s for s in subschemas(self.sent_schema()) if s.get("type") == "object"]
+        assert len(objects) == 4
+        for schema in objects:
+            assert schema["additionalProperties"] is False
+            assert schema["required"] == list(schema["properties"])
+
+    def test_limits_that_are_not_sent_as_rules_become_hints(self) -> None:
+        schema = self.sent_schema()
+        assert "maxLength: 1000" in schema["properties"]["summary"]["description"]
+        assert "maxItems: 10" in schema["properties"]["user_stories"]["description"]
+        story = schema["$defs"]["UserStory"]["properties"]
+        assert "pattern: ^US[1-9][0-9]?$" in story["label"]["description"]
+        assert story["acceptance_criteria"]["minItems"] == 1
+
+
+class TestUnsupportedSchemas:
+    @pytest.mark.parametrize(
+        "model",
+        [TextMap, AnyMap, OptionalMap, NestedMap, PatternMap, ExtraAllowed, ExtraNotForbidden],
+        ids=lambda model: model.__name__,
+    )
+    def test_objects_that_allow_unlisted_fields_are_rejected_before_sending(
+        self, model: type[BaseModel]
+    ) -> None:
+        recorder = Recorder()
+        with pytest.raises(LLMRequestError, match="allows unlisted fields") as caught:
+            make_client(recorder).complete(ask(output_schema=OutputSchema.from_model(model)))
+        assert recorder.requests == []
+        assert caught.value.status_code is None
+
+    def test_the_sdk_would_silently_close_a_free_form_dictionary(self) -> None:
+        # Why the adapter checks first. If this fails after an upgrade, review that check.
+        sent = anthropic.transform_schema(TextMap.model_json_schema())["properties"]["notes"]
+        assert sent["properties"] == {}
+        assert sent["additionalProperties"] is False
+
+    def test_the_supported_subset_covers_common_pydantic_fields(self) -> None:
+        recorder = Recorder(ok())
+        schema = OutputSchema.from_model(EverySupportedFeature)
+        make_client(recorder).complete(ask(output_schema=schema))
+        sent = recorder.body["output_config"]["format"]["schema"]["properties"]
+        assert sent["book"] == {"$ref": "#/$defs/Book"}
+        assert sent["books"]["description"] == "{maxItems: 5, minItems: 2}"
+        assert [option["type"] for option in sent["subtitle"]["anyOf"]] == ["string", "null"]
+        assert sent["status"]["enum"] == ["draft", "final"]
+        assert sent["kind"]["const"] == "book"
+        assert sent["published"]["format"] == "date"
+
+    @pytest.mark.parametrize("name", ["type", "additionalProperties", "properties", "$ref"])
+    def test_fields_named_like_schema_keywords_are_allowed(self, name: str) -> None:
+        recorder = Recorder(ok())
+        schema = raw_schema(properties={name: {"type": "string"}})
+        make_client(recorder).complete(ask(output_schema=schema))
+        assert len(recorder.requests) == 1
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {},
+            True,
+            {"not": {"type": "string"}},
+            {"type": "array", "items": True},
+            {"type": "object", "properties": ["x"], "additionalProperties": False},
+        ],
+        ids=["any_value", "boolean", "not", "boolean_items", "malformed_properties"],
+    )
+    def test_malformed_or_untyped_schemas_are_rejected_before_sending(self, part: Any) -> None:
+        recorder = Recorder()
+        with pytest.raises(LLMRequestError, match="features that the model service"):
+            make_client(recorder).complete(ask(output_schema=raw_schema(properties={"x": part})))
+        assert recorder.requests == []
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"type": "array", "prefixItems": [{"type": "object"}]},
+            {"type": "array", "contains": {"type": "string"}},
+            {"allOf": [{"type": "string"}]},
+            {"oneOf": [{"type": "string"}]},
+            {"type": "string", "not": {"const": "x"}},
+            {"type": "string", "if": {"const": "x"}, "then": {"minLength": 1}},
+            {"properties": {"a": {"type": "string"}}},
+            {"properties": {"a": {"type": "string"}}, "anyOf": [{"type": "string"}]},
+            {"enum": ["x"], "additionalProperties": False},
+            {"type": "string", "anyOf": [{"type": "string"}]},
+            {"$ref": "#/$defs/Text", "maxLength": 3},
+            {"$ref": "https://schemas.acme-bookstore.test/book.json"},
+            {"$ref": "#"},
+            {"type": "string", "x-internal": True},
+        ],
+        ids=[
+            "prefix_items",
+            "contains",
+            "all_of",
+            "one_of",
+            "not",
+            "conditional",
+            "implicit_object",
+            "implicit_object_with_any_of",
+            "object_rule_without_object_type",
+            "any_of_with_type",
+            "reference_with_rule",
+            "external_reference",
+            "recursive_root_reference",
+            "unknown_keyword",
+        ],
+    )
+    @pytest.mark.parametrize("position", ["property", "item", "any_of", "definition"])
+    def test_constructs_outside_the_subset_are_rejected_wherever_they_appear(
+        self, part: dict[str, Any], position: str
+    ) -> None:
+        definitions: dict[str, Any] = {"Text": {"type": "string"}}
+        properties: dict[str, Any] = {}
+        if position == "property":
+            properties["x"] = part
+        elif position == "item":
+            properties["x"] = {"type": "array", "items": part}
+        elif position == "any_of":
+            properties["x"] = {"anyOf": [part, {"type": "null"}]}
+        else:
+            definitions["Part"] = part
+        schema = raw_schema(properties=properties, **{"$defs": definitions})
+        recorder = Recorder()
+        with pytest.raises(LLMRequestError, match="features that the model service"):
+            make_client(recorder).complete(ask(output_schema=schema))
+        assert recorder.requests == []
+
+    @pytest.mark.parametrize(
+        "keywords",
+        [
+            {"$ref": "#/$defs/Text", "$defs": {"Text": {"type": "string"}}},
+            {"anyOf": [{"type": "string"}]},
+            {"if": {"required": ["a"]}, "then": {"required": ["b"]}},
+            {"dependentSchemas": {"a": {"type": "object"}}},
+            {"propertyNames": {"type": "string"}},
+            {"patternProperties": {"^a": {"type": "string"}}},
+        ],
+        ids=[
+            "reference",
+            "any_of",
+            "conditional",
+            "dependent_schemas",
+            "property_names",
+            "pattern_properties",
+        ],
+    )
+    def test_constructs_outside_the_subset_are_rejected_on_a_closed_object(
+        self, keywords: dict[str, Any]
+    ) -> None:
+        recorder = Recorder()
+        with pytest.raises(LLMRequestError, match="features that the model service"):
+            make_client(recorder).complete(ask(output_schema=raw_schema(**keywords)))
+        assert recorder.requests == []
+
+    def test_open_objects_are_rejected_before_the_sdk_converts_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unexpected(schema: Any) -> Any:
+            raise AssertionError("transform_schema was called")
+
+        monkeypatch.setattr(anthropic, "transform_schema", unexpected)
+        with pytest.raises(LLMRequestError, match="allows unlisted fields"):
+            make_client(Recorder()).complete(ask(output_schema=OutputSchema.from_model(TextMap)))
+
+    def test_a_schema_nested_too_deeply_is_rejected_before_sending(self) -> None:
+        part: dict[str, Any] = {"type": "string"}
+        for _ in range(1_500):  # beyond Python's default recursion limit
+            part = {"type": "array", "items": part}
+        recorder = Recorder()
+        with pytest.raises(LLMRequestError):
+            make_client(recorder).complete(ask(output_schema=raw_schema(properties={"x": part})))
+        assert recorder.requests == []
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"title": SECRET_DETAIL},
+            {"type": "object", "title": SECRET_DETAIL, "properties": SECRET_DETAIL},
+            {"type": "object", "title": SECRET_DETAIL, "additionalProperties": True},
+        ],
+        ids=["no_type", "malformed", "open_object"],
+    )
+    def test_errors_and_logs_never_contain_the_schema(
+        self, part: dict[str, Any], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        schema = raw_schema(properties={SECRET_DETAIL: part})
+        with pytest.raises(LLMRequestError) as caught:
+            make_client(Recorder()).complete(ask(output_schema=schema))
+        assert_safe(caught.value)
+        assert caught.value.__cause__ is None
+        assert SECRET_DETAIL not in "".join(traceback.format_exception(caught.value))
+        assert SECRET_DETAIL not in caplog.text
+
+    def test_the_original_error_is_hidden_from_tracebacks_but_still_attached(self) -> None:
+        # Documents the limit of "raise ... from None": the message and a normal traceback are
+        # safe, but the error object still leads to the original error through __context__.
+        schema = raw_schema(properties={"x": {"title": SECRET_DETAIL}})
+        with pytest.raises(LLMRequestError) as caught:
+            make_client(Recorder()).complete(ask(output_schema=schema))
+        error = caught.value
+        assert error.__suppress_context__
+        assert isinstance(error.__context__, ValueError)
+        assert "direct cause" not in "".join(traceback.format_exception(error))
+        assert "During handling" not in "".join(traceback.format_exception(error))
 
 
 class TestCredentials:

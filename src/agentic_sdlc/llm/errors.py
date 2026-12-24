@@ -61,7 +61,11 @@ class LLMAuthenticationError(LLMError):
 
 
 class LLMRequestError(LLMError):
-    """The provider rejected the request itself, for example an unsupported parameter."""
+    """The request itself cannot be used, for example because of an unsupported parameter.
+
+    Either the provider rejected it, or the adapter found before sending it that the provider
+    does not support it.
+    """
 
 
 class LLMModelNotFoundError(LLMRequestError):

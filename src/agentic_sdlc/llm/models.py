@@ -10,8 +10,9 @@ Conventions, shared with the domain models:
   provider and an invalid response can never reach an agent.
 """
 
+import json
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
@@ -29,6 +30,9 @@ MAX_MESSAGES = 50
 
 MAX_MODEL_ID_CHARS = 100
 
+MAX_OUTPUT_SCHEMA_CHARS = 50_000
+"""Sanity limit for an output schema's JSON text, before and after normalization."""
+
 
 def _not_blank(value: str) -> str:
     # Whitespace is kept as written (it can matter in prompts); only all-blank text is rejected.
@@ -41,6 +45,37 @@ def _no_whitespace(value: str) -> str:
     if any(character.isspace() for character in value):
         raise ValueError("must not contain whitespace")
     return value
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # json.loads would silently keep only the last of two equal keys.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def _normalize_schema(value: str) -> str:
+    """Check a schema's JSON text and rewrite it without optional whitespace.
+
+    Key order is kept, because a provider may write its answer in schema order.
+    """
+    try:
+        schema = json.loads(value, object_pairs_hook=_unique_keys)
+        # allow_nan=False rejects NaN and infinities, which json.loads accepts.
+        normalized = json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        normalized.encode("utf-8")  # rejects lone surrogates, which could not be sent
+    except (ValueError, RecursionError):
+        # Fixed text, so the message never quotes the schema. "from None" only hides the
+        # original error from tracebacks: it stays in __context__, and may hold the schema.
+        raise ValueError(
+            "must be valid JSON with unique keys, finite numbers and valid Unicode"
+        ) from None
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise ValueError("must declare an object as its root type")
+    if len(normalized) > MAX_OUTPUT_SCHEMA_CHARS:  # for example, 1e15 is written out in full
+        raise ValueError("must not exceed the size limit after normalization")
+    return normalized
 
 
 ModelId = Annotated[
@@ -104,19 +139,59 @@ class LLMMessage(_LLMModel):
     content: MessageText
 
 
+class OutputSchema(_LLMModel):
+    """The JSON Schema that a model's answer should follow.
+
+    Held as normalized JSON text rather than a dictionary, so it is immutable at every level.
+    Two schemas are equal when their normalized text is equal. That compares how they are
+    written, not what they mean: the same keys in another order make a different schema.
+
+    Only the basics are checked (see ``_normalize_schema``), not whether the text is a correct
+    JSON Schema or whether a provider supports it. A provider adapter checks the latter.
+    """
+
+    # Schemas can be long and may describe unreleased work, so keep them out of error text.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    # Field's limit is checked first, so oversized text is never parsed.
+    json_schema: Annotated[
+        str,
+        Field(max_length=MAX_OUTPUT_SCHEMA_CHARS, repr=False),
+        AfterValidator(_normalize_schema),
+    ]
+
+    @classmethod
+    def from_model(cls, model: type[BaseModel]) -> Self:
+        """Generate the schema from a Pydantic model, which stays the single source of truth."""
+        return cls(json_schema=json.dumps(model.model_json_schema()))
+
+    def to_dict(self) -> dict[str, Any]:
+        """The schema as a new dictionary, which the caller owns and may change."""
+        schema: dict[str, Any] = json.loads(self.json_schema)
+        return schema
+
+
 class LLMRequest(_LLMModel):
     """One logical request to a model: a system prompt and a conversation.
 
     The conversation must start with a user message, alternate between user and assistant,
     and end with a user message. Ending with an assistant message ("prefill") is rejected
     because current models refuse it, and catching it here avoids a wasted network call.
+
+    With an ``output_schema``, the provider is asked to answer in JSON that follows it. The
+    answer is still untrusted text: the caller must validate it.
     """
+
+    # Pydantic applies this setting from the outermost model only, so OutputSchema's own setting
+    # does not cover a schema passed here as a dictionary. It also keeps prompts out.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     model: ModelId
     system: SystemText
     messages: tuple[LLMMessage, ...] = Field(min_length=1, max_length=MAX_MESSAGES)
     max_tokens: int = Field(ge=1, le=MAX_OUTPUT_TOKENS)
     effort: ReasoningEffort | None = None  # None: use the provider's default
+    output_schema: OutputSchema | None = None  # None: plain text
 
     @model_validator(mode="after")
     def _check_role_order(self) -> Self:

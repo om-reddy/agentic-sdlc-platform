@@ -8,16 +8,20 @@ exceptions back into ``LLMResponse`` and the typed errors in ``errors.py``.
   supply only connection details: base URL, credentials, timeout and retry count.
 - **Retries:** the SDK retries with the configured count; this module adds no retry loop.
 - **Effort:** sent only to models listed in ``EFFORT_SUPPORTED_MODELS``, omitted otherwise.
+- **Output schema:** converted by the SDK's ``transform_schema`` and sent as
+  ``output_config.format``. Only a small subset of JSON Schema is accepted, because the SDK
+  silently changes the meaning of some schemas outside it (see ``_check_supported``).
 - **Not sent:** thinking configuration (the model's default applies), sampling parameters,
   tools and streaming.
 - **Errors:** mapped by exception class, never by message text. Messages are fixed sentences
   that never include a credential, a header, the prompt, model output or the provider's own
-  message. The SDK exception is kept as ``__cause__`` for local debugging only.
+  message. The SDK exception is kept as ``__cause__`` for local debugging only, except for
+  schema errors, which have no cause.
 """
 
 import os
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 import anthropic
 from anthropic.lib.credentials import CredentialsFile
@@ -25,6 +29,7 @@ from anthropic.types import (
     AssistantMessageParam,
     Message,
     MessageParam,
+    OutputConfigParam,
     TextBlock,
     UserMessageParam,
 )
@@ -49,6 +54,7 @@ from agentic_sdlc.llm.models import (
     LLMRequest,
     LLMResponse,
     MessageRole,
+    OutputSchema,
     StopReason,
     TokenUsage,
 )
@@ -58,6 +64,28 @@ from agentic_sdlc.llm.settings import (
 from agentic_sdlc.llm.settings import AnthropicSettings, unsupported_variables
 
 _TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+
+# The supported subset of JSON Schema: what Pydantic generates for the project's models. Anything
+# else is rejected, so a new keyword is a deliberate addition with its own test.
+_ANNOTATION_KEYWORDS = frozenset({"title", "description", "default"})
+_OBJECT_KEYWORDS = frozenset({"properties", "required", "additionalProperties"})
+_STANDALONE_KEYWORDS = frozenset({"$ref", "anyOf"})
+_HINT_KEYWORDS = frozenset(  # sent as text in the description, except a minItems of 0 or 1
+    {"minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems"}
+    | {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"}
+)
+_RULE_KEYWORDS = (
+    frozenset({"type", "enum", "const", "format", "items"})
+    | _OBJECT_KEYWORDS
+    | _STANDALONE_KEYWORDS
+    | _HINT_KEYWORDS
+)
+
+_UNSUPPORTED_SCHEMA = "The output schema uses features that the model service does not support."
+_OPEN_OBJECT_SCHEMA = (
+    "The output schema has an object that allows unlisted fields, which the model service does "
+    "not support. List every field and forbid extra fields."
+)
 
 # (SDK status exception, our error, fixed message), checked in order.
 _STATUS_ERRORS: tuple[tuple[type[anthropic.APIStatusError], type[LLMError], str], ...] = (
@@ -156,22 +184,15 @@ class AnthropicClient:
             LLMError: a subclass for every failure; no SDK exception escapes.
         """
         messages = [_to_message_param(message) for message in request.messages]
+        output_config = _to_output_config(request)
         try:
-            if request.effort is not None and request.model in EFFORT_SUPPORTED_MODELS:
-                result = self._sdk.messages.create(
-                    model=request.model,
-                    max_tokens=request.max_tokens,
-                    system=request.system,
-                    messages=messages,
-                    output_config={"effort": request.effort.value},
-                )
-            else:
-                result = self._sdk.messages.create(
-                    model=request.model,
-                    max_tokens=request.max_tokens,
-                    system=request.system,
-                    messages=messages,
-                )
+            result = self._sdk.messages.create(
+                model=request.model,
+                max_tokens=request.max_tokens,
+                system=request.system,
+                messages=messages,
+                output_config=output_config,
+            )
         except anthropic.AnthropicError as error:
             raise _map_error(error) from error
         # The SDK returns the raw body instead of a Message when it is not JSON.
@@ -221,6 +242,77 @@ def _to_message_param(message: LLMMessage) -> MessageParam:
     if message.role is MessageRole.USER:
         return UserMessageParam(role="user", content=message.content)
     return AssistantMessageParam(role="assistant", content=message.content)
+
+
+def _to_output_config(request: LLMRequest) -> OutputConfigParam | anthropic.Omit:
+    """The answer's effort and format, or the SDK's ``omit`` marker when neither applies."""
+    config: OutputConfigParam = {}
+    if request.effort is not None and request.model in EFFORT_SUPPORTED_MODELS:
+        config["effort"] = request.effort.value
+    if request.output_schema is not None:
+        config["format"] = {
+            "type": "json_schema",
+            "schema": _to_provider_schema(request.output_schema),
+        }
+    return config or anthropic.omit
+
+
+def _to_provider_schema(output_schema: OutputSchema) -> dict[str, object]:
+    """Convert a schema to the form that the Messages API accepts.
+
+    ``transform_schema`` drops or rewrites much of what it doesn't support without an error, so
+    ``_check_supported`` first limits schemas to a small subset whose conversion is known: it
+    may loosen a schema, but never tightens it.
+
+    Raises:
+        LLMRequestError: the schema is outside that subset or cannot be converted. The message
+            is fixed text.
+    """
+    try:
+        schema = output_schema.to_dict()
+        _check_supported(schema)
+        return anthropic.transform_schema(schema)
+    except (AttributeError, RecursionError, TypeError, ValueError):
+        # "from None" hides the original error from tracebacks. Python still keeps it in
+        # __context__, so error objects must not be inspected or logged beyond their message.
+        raise LLMRequestError(_UNSUPPORTED_SCHEMA) from None
+
+
+def _check_supported(schema: Any) -> None:
+    """Reject a schema, or any schema nested in it, that is outside the supported subset.
+
+    This is not a JSON Schema validator: it knows only the keywords listed above, and says
+    nothing about whether a schema is otherwise correct.
+    """
+    if not isinstance(schema, dict):
+        raise LLMRequestError(_UNSUPPORTED_SCHEMA)
+    declared = schema.get("type")
+    is_object = "object" in (declared if isinstance(declared, list) else [declared])
+    # The SDK would close an open object without an error: a dict[str, str] field, for example,
+    # could then only ever be empty.
+    if is_object and (
+        schema.get("additionalProperties") is not False or "properties" not in schema
+    ):
+        raise LLMRequestError(_OPEN_OBJECT_SCHEMA)
+
+    rules = schema.keys() - _ANNOTATION_KEYWORDS - {"$defs"}
+    if not rules <= _RULE_KEYWORDS:
+        raise LLMRequestError(_UNSUPPORTED_SCHEMA)
+    # Object rules without "type": "object" would be sent as a description or not at all.
+    if not is_object and rules & _OBJECT_KEYWORDS:
+        raise LLMRequestError(_UNSUPPORTED_SCHEMA)
+    # The SDK drops the rules next to a reference, and the type next to anyOf.
+    if rules & _STANDALONE_KEYWORDS and len(rules) > 1:
+        raise LLMRequestError(_UNSUPPORTED_SCHEMA)
+    if "$ref" in schema and not schema["$ref"].startswith("#/$defs/"):
+        raise LLMRequestError(_UNSUPPORTED_SCHEMA)
+
+    nested = [*schema.get("$defs", {}).values(), *schema.get("properties", {}).values()]
+    nested.extend(schema.get("anyOf", []))
+    if "items" in schema:
+        nested.append(schema["items"])
+    for part in nested:
+        _check_supported(part)
 
 
 def _to_response(message: Message) -> LLMResponse:

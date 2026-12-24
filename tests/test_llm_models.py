@@ -1,19 +1,22 @@
 """Tests for the provider-neutral LLM request and response models."""
 
+import json
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 
 from agentic_sdlc.llm.models import (
     MAX_MESSAGE_CHARS,
     MAX_MESSAGES,
+    MAX_OUTPUT_SCHEMA_CHARS,
     MAX_OUTPUT_TOKENS,
     MAX_SYSTEM_CHARS,
     LLMMessage,
     LLMRequest,
     LLMResponse,
     MessageRole,
+    OutputSchema,
     ReasoningEffort,
     StopReason,
     TokenUsage,
@@ -148,6 +151,142 @@ class TestLLMRequest:
     def test_rejects_unknown_effort_levels(self) -> None:
         with pytest.raises(ValidationError, match="effort"):
             request(effort="extreme")
+
+
+class Book(BaseModel):
+    title: str
+    pages: int
+
+
+BOOK_SCHEMA = OutputSchema.from_model(Book)
+MARKER = "SECRET-MARKER"
+
+
+class TestOutputSchema:
+    def test_is_generated_from_a_pydantic_model(self) -> None:
+        assert BOOK_SCHEMA.to_dict() == Book.model_json_schema()
+        assert OutputSchema.from_model(Book) == BOOK_SCHEMA
+
+    def test_text_is_normalized_and_keeps_key_order(self) -> None:
+        schema = OutputSchema(json_schema=' { "type" : "object",\n "b": 1, "a": "\\u00e9" } ')
+        assert schema.json_schema == '{"type":"object","b":1,"a":"é"}'
+        assert OutputSchema(json_schema=schema.json_schema) == schema
+
+    def test_equality_compares_the_text_not_the_meaning(self) -> None:
+        first = OutputSchema(json_schema='{"type": "object", "title": "Book"}')
+        assert first == OutputSchema(json_schema='{"type":"object","title":"Book"}')
+        assert first != OutputSchema(json_schema='{"title": "Book", "type": "object"}')
+
+    def test_cannot_be_changed(self) -> None:
+        with pytest.raises(ValidationError, match="frozen"):
+            BOOK_SCHEMA.json_schema = "{}"  # type: ignore[misc]
+
+    def test_changing_a_returned_dictionary_does_not_change_the_schema(self) -> None:
+        before = BOOK_SCHEMA.json_schema
+        BOOK_SCHEMA.to_dict()["properties"]["title"]["type"] = "integer"
+        assert BOOK_SCHEMA.json_schema == before
+        assert BOOK_SCHEMA.to_dict() == Book.model_json_schema()
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "not json",
+            '{"type": "object"',
+            '{"type": "object", "type": "object"}',
+            '{"type": "object", "properties": {"a": {"type": "string", "type": "null"}}}',
+            '{"type": "object", "default": NaN}',
+            '{"type": "object", "default": -Infinity}',
+            '{"type": "object", "default": 1e999}',
+            '{"type": "object", "title": "\\ud800"}',
+            '{"type": "object", "default": ' + "[" * 20_000 + "]" * 20_000 + "}",
+        ],
+        ids=[
+            "empty",
+            "prose",
+            "cut_off",
+            "duplicate_key",
+            "nested_duplicate_key",
+            "nan",
+            "infinity",
+            "overflow",
+            "lone_surrogate",
+            "too_deep",
+        ],
+    )
+    def test_rejects_text_that_is_not_usable_json(self, text: str) -> None:
+        with pytest.raises(ValidationError, match="must be valid JSON"):
+            OutputSchema(json_schema=text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["null", "[]", '"object"', "{}", '{"type": "array"}', '{"type": ["object", "null"]}'],
+    )
+    def test_rejects_a_root_that_is_not_declared_as_an_object(self, text: str) -> None:
+        with pytest.raises(ValidationError, match="must declare an object"):
+            OutputSchema(json_schema=text)
+
+    def test_rejects_a_pydantic_model_whose_root_is_not_an_object(self) -> None:
+        class Books(RootModel[list[Book]]):
+            pass
+
+        with pytest.raises(ValidationError, match="must declare an object"):
+            OutputSchema.from_model(Books)
+
+    def test_accepts_text_at_the_size_limit(self) -> None:
+        empty = '{"type":"object","title":""}'
+        text = empty.replace('""', '"' + "x" * (MAX_OUTPUT_SCHEMA_CHARS - len(empty)) + '"')
+        assert len(OutputSchema(json_schema=text).json_schema) == MAX_OUTPUT_SCHEMA_CHARS
+
+    def test_rejects_oversized_text_before_parsing_it(self) -> None:
+        # Not JSON either, so the length error shows that parsing never started.
+        with pytest.raises(ValidationError) as caught:
+            OutputSchema(json_schema="x" * (MAX_OUTPUT_SCHEMA_CHARS + 1))
+        assert [error["type"] for error in caught.value.errors()] == ["string_too_long"]
+
+    def test_rejects_text_that_grows_past_the_limit_when_normalized(self) -> None:
+        text = '{"type":"object","enum":[' + ",".join(["1e15"] * 5_000) + "]}"
+        assert len(text) < MAX_OUTPUT_SCHEMA_CHARS
+        with pytest.raises(ValidationError, match="after normalization"):
+            OutputSchema(json_schema=text)
+
+    @pytest.mark.parametrize("text", [MARKER, f'{{"type": "array", "title": "{MARKER}"}}'])
+    def test_schema_text_is_hidden_from_error_text(self, text: str) -> None:
+        with pytest.raises(ValidationError) as direct:
+            OutputSchema(json_schema=text)
+        with pytest.raises(ValidationError) as nested:
+            request(output_schema={"json_schema": text})
+        for error in (direct.value, nested.value):
+            assert MARKER not in str(error)
+            assert MARKER not in repr(error)
+
+    def test_schema_text_is_hidden_from_repr(self) -> None:
+        schema = OutputSchema(json_schema=f'{{"type": "object", "title": "{MARKER}"}}')
+        assert MARKER not in repr(schema)
+        assert MARKER not in repr(request(output_schema=schema))
+
+
+class TestRequestOutputSchema:
+    def test_is_none_by_default(self) -> None:
+        assert request().output_schema is None
+
+    def test_plain_text_requests_gain_only_a_null_field_when_serialized(self) -> None:
+        data = request().model_dump(mode="json")
+        assert data.pop("output_schema") is None
+        assert set(data) == {"model", "system", "messages", "max_tokens", "effort"}
+        # A request serialized before the field existed is still valid and equal.
+        assert LLMRequest.model_validate_json(json.dumps(data)) == request()
+
+    def test_a_request_with_a_schema_survives_a_json_round_trip(self) -> None:
+        original = request(output_schema=BOOK_SCHEMA)
+        restored = LLMRequest.model_validate_json(original.model_dump_json())
+        assert restored == original
+        assert hash(restored) == hash(original)
+        assert original != request()
+
+    def test_a_plain_dictionary_schema_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            request(output_schema=Book.model_json_schema())
 
 
 class TestReasoningEffort:

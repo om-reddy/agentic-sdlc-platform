@@ -59,7 +59,7 @@ models are shared by every layer.
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
-| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
+| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits, including an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result with one logical LLM request: the `SDLCBaseAgent` base class (`base.py`), the agent models `ModelOptions` and `AgentResult` (`models.py`), `AgentInputError` (`errors.py`) and the first agent, `RequirementsAgent` (`requirements.py`). See [Agents](#agents-stage-2). |
 | CLI (Stage 2, in progress) | `agentic_sdlc.cli` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads the settings, creates `AnthropicClient`, passes it to `RequirementsAgent`, prints the result and writes one JSON log record per `ask`. See [CLI](#cli-stage-2). |
 
@@ -278,7 +278,8 @@ CLI as an `LLMError` subclass, never as a provider exception.
   provider's exception message or response body, a prompt, model output, an API key or
   other credential, or request headers.
 - The adapter maps provider exceptions by class and status code, never by message text. It
-  keeps the original exception as `__cause__`, only for local debugging.
+  keeps the original exception as `__cause__`, only for local debugging. Schema errors have no
+  `__cause__` (see **Structured output** below).
 - User-facing output and logs show only the `LLMError` message and its safe fields: the error
   class, status code, request ID and token usage. They never show the chained provider
   exception, its message or a traceback that includes it.
@@ -321,6 +322,86 @@ imports no SDK. Loading it needs no network and never checks whether a credentia
 - **Redaction:** the key is hidden in `repr`, `str` and serialized output. Errors from
   `from_env` name variables and problems, never values.
 
+**Structured output (Stage 3).** A request can carry an `OutputSchema`: the JSON Schema that the
+model's answer should follow. The contract and the Anthropic adapter are implemented and tested
+offline. **No agent sends a schema yet**; `RequirementsAgent` still returns plain text.
+
+```mermaid
+flowchart LR
+    model["Pydantic model<br/>such as Requirements"]
+    schema["LLMRequest.output_schema<br/>(agentic_sdlc.llm)"]
+    sent["output_config.format<br/>(Anthropic adapter)"]
+    text["LLMResponse.text<br/>untrusted JSON text"]
+    valid["Validated model"]
+
+    model -.->|"OutputSchema.from_model"| schema
+    schema -->|"transform_schema"| sent
+    sent --> text
+    text -.->|"Pydantic validation"| valid
+```
+
+Dashed steps belong to the agent layer and are planned. The design rests on five principles:
+
+- **Single source of truth.** The Pydantic model defines the data. The schema is generated from
+  it and never written by hand, so the two can't drift apart.
+- **Dependency inversion.** Agents and the adapter both depend on the contract in
+  `agentic_sdlc.llm`, which depends on neither. `from_model` accepts any Pydantic model, so
+  `llm` doesn't import `domain`.
+- **Adapter pattern.** Only `AnthropicClient` knows Anthropic's schema rules, SDK types and
+  request format. Another provider would need a new adapter, not a change to agents.
+- **Deep immutability.** `frozen` doesn't protect the contents of a dictionary, so
+  `OutputSchema` holds normalized JSON text. `to_dict()` returns a new dictionary each time,
+  which its caller owns.
+- **Two levels of checking.** The provider's schema shapes the answer; Pydantic decides whether
+  it is acceptable.
+
+| Level | Covers | Doesn't cover |
+|---|---|---|
+| Provider schema | Structure and types of a completed answer | Text lengths, most counts, patterns, relationships between fields |
+| Application (Pydantic) | Every rule of the model | Whether the content is true or useful, which needs human review |
+
+`OutputSchema` checks only the basics:
+
+- The text must be valid JSON with unique keys, finite numbers and an object as its declared
+  root, and at most 50,000 characters both before parsing and after normalization.
+- Normalization removes optional whitespace and keeps key order, because Claude writes fields
+  in schema order. It isn't a standard canonical form. Two schemas are equal when their
+  normalized text is equal, so the same keys in another order make a different schema.
+- It doesn't check that the text is a correct JSON Schema.
+
+**What the Anthropic adapter does with a schema.** It uses `transform_schema`, a public, offline
+function of the SDK, which settles a question that ADR-0009 left open. That function silently
+drops or rewrites some of what it doesn't support, so the adapter first accepts only a small
+subset of JSON Schema: roughly what Pydantic generates for the project's models. One rule chose
+the subset: *a conversion may loosen a schema, because Pydantic checks the answer again, but must
+never tighten it, because valid answers would become impossible.*
+
+| Schema feature | Result |
+|---|---|
+| Closed objects (every field listed, `additionalProperties: false`), lists, text, numbers, booleans, null, `required`, local `$ref`, `anyOf`, simple `enum` and `const` | Sent as rules |
+| `minItems` of 0 or 1; common text formats, such as `date` | Sent as rules |
+| `minLength`, `maxLength`, `pattern`, `maxItems`, larger `minItems`, `uniqueItems`, numeric limits, other formats | Moved into the field's description, as a hint only |
+| An object that allows unlisted fields: `dict[str, ...]`, or a model without `extra="forbid"` | Rejected. The SDK would silently close it, so a dictionary could only ever be empty |
+| Other rules next to `$ref` or `anyOf`; object rules without `"type": "object"` | Rejected. The SDK would drop some of them |
+| Everything else, such as `oneOf`, `allOf`, `not`, `prefixItems`, `if`/`then`, `patternProperties`, external references, fields of any type and unknown keywords | Rejected |
+
+- Every rejection happens before a request is sent, and raises `LLMRequestError` with a fixed
+  message. Open objects and unsupported keywords are rejected before the SDK converts anything.
+- **This isn't a JSON Schema validator.** The checks cover the supported subset. They don't
+  guarantee that the meaning of an arbitrary schema is preserved, or that the API accepts every
+  schema that passes. For example, recursion through `$defs` isn't detected here; the API rejects
+  it, which also becomes an `LLMRequestError`.
+- Supporting another keyword is a deliberate change to the list in `anthropic_client.py`, with
+  its own test.
+- **What the errors protect.** Messages, `repr` and normal tracebacks contain no schema content.
+  `raise ... from None` hides the original error from a traceback but doesn't delete it: it
+  stays in the error's `__context__`, and a Pydantic `ValidationError` keeps the rejected input
+  in `errors()`. Code must therefore log only an error's message and safe fields, never the raw
+  validation error, its details, its context or local variables.
+- **Offline contract tests** prove which request is sent and how each response is handled. They
+  can't prove that the live API accepts the schema or that the model follows it. The opt-in live
+  test in ADR-0009, section 9, will check that once the agent uses schemas.
+
 **Anthropic adapter.** `AnthropicClient` (`anthropic_client.py`) implements `LLMClient` for
 the Anthropic Messages API. It's the only application module that imports the Anthropic SDK;
 a boundary test enforces this across all of `src/`. Importing `agentic_sdlc.llm` doesn't load
@@ -333,7 +414,8 @@ the SDK.
   request and doesn't check that a credential works.
 - **Request:** model, `max_tokens`, system prompt and messages come from the `LLMRequest`,
   which takes precedence over settings. Effort is sent as `output_config.effort` only for
-  models on a verified list, currently `claude-haiku-5-5`. No thinking setting (the model's
+  models on a verified list, currently `claude-haiku-5-5`. An output schema is sent as
+  `output_config.format`. No thinking setting (the model's
   default applies), no sampling parameters, no tools and no streaming are sent.
 - **Retries and timeouts:** handled by the SDK with the configured values; the adapter adds no
   retry loop. The SDK retries connection errors and status codes 408, 409, 429 and 500 and
@@ -344,7 +426,7 @@ the SDK.
 | `end_turn`, `stop_sequence` | `LLMResponse` with the text blocks joined; thinking blocks are skipped |
 | `max_tokens`, `model_context_window_exceeded` | `LLMOutputTruncatedError`, with usage and request ID |
 | `refusal` | `LLMRefusalError`, with usage and request ID |
-| `tool_use`, `pause_turn`, missing or unknown | `LLMResponseError` |
+| `tool_use`, `pause_turn`, missing or unknown (such as `schema_enforcement_failed` from newer models) | `LLMResponseError` |
 | usable stop reason with no or blank text | `LLMResponseError` |
 
 | SDK exception | `LLMError` subclass |

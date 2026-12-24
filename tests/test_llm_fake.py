@@ -10,6 +10,7 @@ from agentic_sdlc.llm.models import (
     LLMRequest,
     LLMResponse,
     MessageRole,
+    OutputSchema,
     StopReason,
     TokenUsage,
 )
@@ -75,6 +76,21 @@ class TestScriptedOutcomes:
         fake = FakeLLMClient.replying("a")
         fake.complete(ask())
         assert isinstance(fake.requests, tuple)
+
+
+class TestStructuredOutput:
+    SCHEMA = OutputSchema(json_schema='{"type": "object", "properties": {}}')
+
+    def test_the_schema_is_recorded_with_the_request(self) -> None:
+        client = FakeLLMClient.replying("{}")
+        client.complete(ask().model_copy(update={"output_schema": self.SCHEMA}))
+        assert client.requests[0].output_schema == self.SCHEMA
+
+    def test_scripted_text_is_returned_even_if_it_breaks_the_schema(self) -> None:
+        # Real answers can be invalid too, so callers must be testable with bad ones.
+        client = FakeLLMClient.replying("not json")
+        reply = client.complete(ask().model_copy(update={"output_schema": self.SCHEMA}))
+        assert reply.text == "not json"
 
 
 class TestUnscriptedRequests:
