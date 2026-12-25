@@ -51,6 +51,25 @@ class TestAboutPage:
         assert "Live agents" in planned.group(0)
         assert "No AI agents are running behind this dashboard yet." in html
 
+    def test_lists_the_command_line_agent_and_its_tools_as_implemented(
+        self, client: TestClient
+    ) -> None:
+        html = " ".join(client.get("/about").text.split())
+        implemented = re.search(r"data-implemented>.*?</ul>", html, re.S)
+        planned = re.search(r"data-planned>.*?</ul>", html, re.S)
+        assert implemented and planned
+        assert "A requirements agent, run from the command line" in implemented.group(0)
+        assert "Read-only agent tools" in implemented.group(0)
+        assert "agent tools" not in planned.group(0)
+
+    def test_says_that_the_workflow_is_a_target_design(self, client: TestClient) -> None:
+        html = " ".join(client.get("/about").text.split())
+        assert "This is the target design. Today only the requirements agent exists" in html
+
+    def test_links_to_the_source_code(self, client: TestClient) -> None:
+        html = client.get("/about").text
+        assert 'href="https://github.com/om-reddy/agentic-sdlc-platform" rel="noopener"' in html
+
     def test_security_headers_no_inline_code_and_read_only(self, client: TestClient) -> None:
         response = client.get("/about")
         for name, value in SECURITY_HEADERS.items():

@@ -16,9 +16,10 @@
     every step, token and cost.
   </p>
   <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-600">
-    This dashboard is the first deliverable. It shows how such a workflow would be monitored:
-    delivery metrics, individual runs, agent performance, stage-by-stage flow and the artifacts
-    each agent produces.
+    This dashboard shows how such a workflow would be monitored: delivery metrics, individual
+    runs, agent performance, stage-by-stage flow and the artifacts each agent produces. The
+    source code, decisions and roadmap are on
+    <a href="https://github.com/om-reddy/agentic-sdlc-platform" rel="noopener" class="font-medium text-indigo-600 hover:text-indigo-500" data-source-link>GitHub</a>.
   </p>
   <div class="mt-4 flex items-start gap-3 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20 ring-inset" role="note" data-synthetic-disclosure>
     <span class="simulated-badge shrink-0">Simulated</span>
@@ -34,6 +35,10 @@
 {# ---------- Workflow ---------- #}
 <section aria-labelledby="workflow-heading" class="card mt-6 p-6">
   {{ section_heading("The seven-stage workflow", "workflow-heading", simulated=false) }}
+  <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-600" data-target-design>
+    This is the target design. Today only the requirements agent exists, and it runs from the
+    command line. The other agents and the orchestrator are planned.
+  </p>
   {% set stage_descriptions = {
     "intake": "Validate the feature request and start the run.",
     "requirements": "Turn the request into user stories and acceptance criteria.",
@@ -80,12 +85,13 @@
       <li>Read-only web application with strict security headers</li>
       <li>Automated tests, linting, formatting, type checking and a dependency audit, run in continuous integration</li>
       <li>Public read-only demo deployed on Render, redeployed from the main branch after continuous integration passes</li>
+      <li>A requirements agent, run from the command line, that uses the Anthropic API behind a provider-neutral client</li>
+      <li>Read-only agent tools limited to a temporary project copy, with fixed limits per run and validated, structured output</li>
     </ul>
     <h3 class="mt-5 text-sm font-semibold text-slate-700">Planned</h3>
     <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600" data-planned>
-      <li>Live agents using the Anthropic API behind a provider-neutral client</li>
-      <li>Workspace-restricted agent tools and structured, validated outputs</li>
-      <li>A persistent orchestrator that records live runs</li>
+      <li>Live agents in this dashboard, with a persistent orchestrator that records their runs</li>
+      <li>Specialized agents for design and coding</li>
       <li>Automated code review and test execution with feedback loops</li>
       <li>Human approval actions, observability and per-run cost budgets</li>
     </ul>

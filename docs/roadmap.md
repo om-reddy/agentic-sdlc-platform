@@ -8,17 +8,17 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 
 | Stage | Name | Status | Notes |
 |---|---|---|---|
-| 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
+| 1 | Project foundation | ✅ Done | Tooling, package layout, architecture doc and ADRs; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
-| 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | **Implementation and live validation complete (2026-12-24); Linux CI and pull request merge pending.** Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline. The stage is done when CI has passed and the pull request is merged |
+| 2 | First working agent | ✅ Done | Merged with passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14). Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
+| 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
 | 7 | Human approval gates and security | ⬜ Not started | |
 | 8 | Observability, token usage and cost tracking | ⬜ Not started | Data model records tokens and estimated cost; real tracking not started |
 | 9 | Dashboard | 🟨 In progress | Read-only views built in Stage 1B with simulated data; pending approvals and approve/reject actions not started |
-| 10 | Deployment and portfolio presentation | 🟨 In progress | Hosting (item 1) delivered early in Stage 1B, Milestone H; replay demo mode, release process and case study not started |
+| 10 | Deployment and portfolio presentation | 🟨 In progress | Hosting (item 1) delivered early in Stage 1B, Milestone H, now on a paid plan with a custom domain; replay demo mode, release process and case study not started |
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done
 
@@ -37,7 +37,7 @@ recorded in [ADR-0006](adr/0006-dashboard-first-sequence.md). In short:
 - CI belongs to Stage 2 and deployment to Stage 10; Stage 1B milestones G and H delivered
   them early for the demo. The rest of Stages 2 and 10 is unchanged.
 
-Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** → Stages 2–8
+Order of work: Stage 1 (foundation, completed during Stage 2) → **Stage 1B (demo dashboard)** → Stages 2–8
 (live agents) → Stage 9 (completed) → Stage 10.
 
 ## Key decisions
@@ -53,7 +53,7 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 | Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | [ADR-0008](adr/0008-llm-client-without-agent-framework.md) |
 | Agent tools and sandbox | Our own bounded tool-use loop; read-only tools on a disposable project copy; validated output saved by the application | [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) |
 | Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
-| Public demo hosting | Render Free web service, native Python runtime, deployed from `main` after CI passes | [ADR-0007](adr/0007-render-free-web-service-deployment.md) |
+| Public demo hosting | Paid Render web service, native Python runtime, deployed from `main` after CI passes, with a custom domain | [ADR-0007](adr/0007-render-free-web-service-deployment.md), [ADR-0010](adr/0010-paid-instance-and-custom-domain.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
 
 ## Requirements traceability across stages
@@ -64,7 +64,7 @@ stage. The design is in
 
 | Stage | What it adds to traceability | Status |
 |---|---|---|
-| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | 🟨 Implemented and validated live; Linux CI and merge pending |
+| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | ✅ Done |
 | 4 | Requirements stored as a run artifact, with an identity and version that later artifacts can refer to | ⬜ Not started |
 | 5 | Design decisions, tasks and code changes that record the stories they address | ⬜ Not started |
 | 6 | Tests linked to acceptance criteria, review findings linked to stories, and coverage gaps reported | ⬜ Not started |
@@ -97,6 +97,10 @@ command, `.env.example` and API-key settings were deferred until live agent inte
 because the demo needs no secrets. They were delivered in Stage 2: API-key settings in
 Step 3, and the `check` command and `.env.example` in Step 6.
 
+**Completed:** every item was checked against the definition of done on 2026-12-24. A fresh clone with an
+empty package cache was installed and served the dashboard in 7 seconds on the development machine, and all
+checks passed in it. The repository's history contains no secrets, only fake test values.
+
 ---
 
 ## Stage 1B — Demo dashboard (accelerated sequence)
@@ -117,7 +121,7 @@ agents exist. See [ADR-0006](adr/0006-dashboard-first-sequence.md).
 | H | Public deployment (delivers part of Stage 10 early) | ✅ Done |
 
 **Demonstration:** run the dashboard locally with one command, or open the public demo at
-<https://agentic-sdlc-platform-abjd.onrender.com/>, and explore runs, agents, the workflow
+<https://agentic-sdlc.arekuti.com/>, and explore runs, agents, the workflow
 and artifacts. Every page labels its data as simulated.
 
 **Result:** deployed to Render on 2026-12-17 from `render.yaml`
@@ -195,8 +199,9 @@ Step 7 covers live use of the real API:
   disabled, through `RequirementsAgent` and `AnthropicClient`, checking the result's
   structure. It has passed once, run by hand with Console sign-in.
 
-The ordinary test suite and CI stay offline. Still to do in Stage 2: a pull request with
-passing CI for Steps 5 to 7.
+The ordinary test suite and CI stay offline. Steps 5 to 7 were merged with
+passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14), which
+completed the stage.
 
 ---
 
@@ -231,7 +236,7 @@ passing CI for Steps 5 to 7.
 - **Step 5, done:** items 2 and 5, and the content correction of item 4: `BoundedAgent` runs tools within fixed limits and returns validated output. See [Bounded agent runs](architecture.md#bounded-agent-runs-stage-3).
 - **Step 6, done:** the rest of item 4, and all items connected: `RequirementsAgent` inspects the project with `list_files` and `read_file` only, uses the prompt `requirements-v2`, and returns validated requirements, which `ask` saves and prints. Limits come from environment variables, and a JSON log records each request and tool call. End-to-end tests run the whole command offline, including blocked paths, planted instructions, failures and interruptions. See [RequirementsAgent](architecture.md#requirementsagent), [Context retrieval and grounding](architecture.md#context-retrieval-and-grounding-stage-3) and [CLI](architecture.md#cli-stage-2).
 - **Live validation, done (2026-12-24):** the updated opt-in test, which runs the real command once and checks tool use, conversation replay, structure, saving and grounding, passed on its first run. One ordinary `ask` with the wishlist idea also succeeded. Its review found good grounding and open questions, but also five gaps, which are the first scenarios for the evaluation set in Stage 6. See [Live validation](architecture.md#live-validation).
-- **Pending:** CI on Linux for Steps 4A to 6, and merging the pull request.
+- **CI and merge, done (2026-12-24):** CI on Linux passed for all steps: 1,994 tests passed and 1 was skipped (the opt-in live test), Ruff and mypy passed, and the audit found no known vulnerabilities in 36 packages. Merged to `main` in [pull request 16](https://github.com/om-reddy/agentic-sdlc-platform/pull/16) as `de54c3e`.
 
 ---
 
@@ -374,7 +379,7 @@ The Requirements Traceability Matrix (item 4) is not started.
 **Objective:** Make the project easy to run, safe to show publicly and clear to evaluate.
 
 **What we will build:**
-1. Hosting for a public demo (host chosen at the start of this stage via ADR). *Chosen early in Stage 1B, Milestone H: Render, [ADR-0007](adr/0007-render-free-web-service-deployment.md); live at <https://agentic-sdlc-platform-abjd.onrender.com/> since 2026-12-17, serving the synthetic-data dashboard.*
+1. Hosting for a public demo (host chosen at the start of this stage via ADR). *Chosen early in Stage 1B, Milestone H: Render, [ADR-0007](adr/0007-render-free-web-service-deployment.md); live at <https://agentic-sdlc-platform-abjd.onrender.com/> since 2026-12-17, serving the synthetic-data dashboard. Moved to a paid plan and the main address <https://agentic-sdlc.arekuti.com/> on 2026-12-24: [ADR-0010](adr/0010-paid-instance-and-custom-domain.md).*
 2. A Docker image, only if the chosen host or setup needs one.
 3. A public demo mode that replays recorded fictional runs: no API key, no cost and no exposed secrets.
 4. A release process: version tags and `CHANGELOG.md`.
