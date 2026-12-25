@@ -1,7 +1,7 @@
 """Limits that the workspace owns (ADR-0009, section 7).
 
 Limits on tool calls, blocked attempts and total tool content belong to the agent loop, not here.
-Loading these values from environment variables is left to the step that connects the CLI.
+Only the retention period can be set from the environment (``agentic_sdlc.run_settings``).
 """
 
 from pydantic import BaseModel, ConfigDict, Field

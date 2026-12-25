@@ -28,7 +28,7 @@ ALLOWED = {
     "re",
     "typing",
 }
-ALLOWED_USERS = {"agents"}  # Step 6 adds the CLI
+ALLOWED_USERS = {"agents", "cli.py"}
 WRITE_NAMES = {"ProjectWriter", "write_file", "WriteFileArguments", "write_text"}
 
 
@@ -72,7 +72,7 @@ def test_modules_do_not_open_or_run_anything_themselves(path: Path) -> None:
     assert used_names(path.read_text(encoding="utf-8")).isdisjoint(forbidden)
 
 
-def test_only_the_agents_package_uses_the_tools() -> None:
+def test_only_the_agents_and_the_cli_use_the_tools() -> None:
     users = {
         package_of(path)
         for path in SOURCE_DIR.rglob("*.py")

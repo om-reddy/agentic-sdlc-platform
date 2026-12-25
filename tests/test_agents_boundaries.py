@@ -2,7 +2,7 @@
 
 ``agentic_sdlc.agents`` may import only the Python standard library, Pydantic, its own
 modules, the provider-neutral ``agentic_sdlc.llm`` package (never the Anthropic adapter), the
-``agentic_sdlc.tools`` package (ADR-0009) and ``agentic_sdlc.domain.models``, for ``AgentRole``
+``agentic_sdlc.tools`` package (ADR-0009) and the domain, for ``AgentRole`` and ``Requirements``
 only.
 """
 
@@ -19,7 +19,10 @@ AGENTS_DIR = Path(agentic_sdlc.agents.__file__).parent
 AGENT_MODULES = sorted(AGENTS_DIR.glob("*.py"))
 ALLOWED_THIRD_PARTY = {"pydantic"}
 ADAPTER_MODULE = "agentic_sdlc.llm.anthropic_client"
-DOMAIN_MODULE = "agentic_sdlc.domain.models"
+DOMAIN_NAMES = {
+    "agentic_sdlc.domain.models": {"AgentRole"},
+    "agentic_sdlc.domain.requirements": {"Requirements"},
+}
 
 
 def import_nodes(path: Path) -> list[ast.Import | ast.ImportFrom]:
@@ -49,7 +52,7 @@ def is_allowed(module: str) -> bool:
         or module == "agentic_sdlc.llm"
         or module.startswith("agentic_sdlc.llm.")
         or module == "agentic_sdlc.tools"
-        or module == DOMAIN_MODULE
+        or module in DOMAIN_NAMES
         or top_level in sys.stdlib_module_names
         or top_level in ALLOWED_THIRD_PARTY
     )
@@ -95,14 +98,15 @@ def test_modules_import_only_allowed_packages(path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", AGENT_MODULES, ids=lambda path: path.name)
-def test_only_agent_role_is_imported_from_the_domain(path: Path) -> None:
+def test_only_agent_role_and_requirements_are_imported_from_the_domain(path: Path) -> None:
     names = {
-        alias.name
+        (node.module, alias.name)
         for node in import_nodes(path)
-        if isinstance(node, ast.ImportFrom) and node.module == DOMAIN_MODULE
+        if isinstance(node, ast.ImportFrom) and node.module in DOMAIN_NAMES
         for alias in node.names
     }
-    assert names <= {"AgentRole"}
+    allowed = {(module, name) for module, names in DOMAIN_NAMES.items() for name in names}
+    assert names <= allowed
 
 
 def test_importing_the_package_loads_no_provider_sdk_or_unrelated_application_package() -> None:

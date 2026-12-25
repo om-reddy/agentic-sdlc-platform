@@ -4,8 +4,8 @@
 several requests, within limits (ADR-0009).
 
 Agents depend on the provider-neutral ``agentic_sdlc.llm`` package, on ``agentic_sdlc.tools`` and,
-for ``AgentRole`` only, on ``agentic_sdlc.domain``. They never import a provider SDK, the web
-application, services or storage.
+for ``AgentRole`` and ``Requirements`` only, on ``agentic_sdlc.domain``. They never import a
+provider SDK, the web application, services or storage.
 """
 
 from agentic_sdlc.agents.base import SDLCBaseAgent
@@ -29,6 +29,7 @@ from agentic_sdlc.agents.runs import (
     ToolCallEvent,
     ToolCallStatus,
 )
+from agentic_sdlc.domain.requirements import Requirements
 
 __all__ = [
     "AgentInputError",
@@ -41,6 +42,7 @@ __all__ = [
     "ModelOptions",
     "ModelRequestEvent",
     "RequestPurpose",
+    "Requirements",
     "RequirementsAgent",
     "RunEvent",
     "RunLimit",

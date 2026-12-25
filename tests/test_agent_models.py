@@ -189,6 +189,7 @@ class TestBothModels:
             "ModelOptions",
             "ModelRequestEvent",
             "RequestPurpose",
+            "Requirements",
             "RequirementsAgent",
             "RunEvent",
             "RunLimit",

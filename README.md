@@ -14,7 +14,7 @@ and cost.
 > **Current status:** the read-only dashboard is implemented and deployed, and runs on
 > **deterministic synthetic data** for Acme Bookstore, a fictional company. **Live AI agents
 > are not part of the dashboard yet.** The first agent, which turns a one-line feature idea
-> into user stories, runs from the [command line](#command-line-requirements-agent); the rest
+> into validated user stories, runs from the [command line](#command-line-requirements-agent); the rest
 > are the next stages of the [roadmap](docs/roadmap.md).
 
 ## Contents
@@ -78,8 +78,8 @@ and tested for this requirement?* and *which requirement justifies this change?*
 
 | Capability | Status |
 |---|---|
-| Validated requirements model: labelled user stories (`US1`), acceptance criteria and assumptions (`A1`), with checked references from criteria to assumptions | **Implemented**, tested offline; no agent uses it yet |
-| Requirements agent that returns this model | Planned (Stage 3) |
+| Validated requirements model: labelled user stories (`US1`), acceptance criteria and assumptions (`A1`), with checked references from criteria to assumptions | **Implemented** |
+| Requirements agent that reads the sample project and returns this model | **Implemented**, tested offline; live validation pending |
 | Stored, versioned requirements that keep their identity across runs | Planned (Stage 4) |
 | Designs, code changes, tests, reviews and approvals linked to stories | Planned (Stages 5 to 7) |
 | Requirements Traceability Matrix in the dashboard | Planned (Stage 9) |
@@ -163,9 +163,15 @@ All settings are optional environment variables. None are secrets.
 
 ### Command line: requirements agent
 
-The `agentic-sdlc` command runs the first agent: it turns a one-line feature idea into a
-summary, user stories with acceptance criteria, assumptions and open questions. `ask` sends
-**one request to the Anthropic API, which is billed**; `check` is offline.
+The `agentic-sdlc` command runs the first agent. It turns a one-line feature idea into a summary, user
+stories with acceptance criteria, assumptions and open questions. To fit them to the existing product, the
+agent reads a temporary copy of the fictional [sample project](examples/acme-bookstore/README.md). It can't
+change anything.
+
+`ask` sends **several requests to the Anthropic API, which are billed**, within fixed limits. `check` is
+offline.
+
+> **Status:** tested offline. The version with tools hasn't been validated with a real model yet.
 
 **Credentials** (one of):
 1. **Preferred:** sign in with the Anthropic CLI, `ant auth login`. Installing the `ant` CLI
@@ -179,29 +185,45 @@ uv run agentic-sdlc check   # offline: validates settings and credentials, sends
 uv run agentic-sdlc ask "Acme Bookstore needs a wishlist feature"
 ```
 
-`ask` prints the requirements, then the tokens used:
+`ask` prints the requirements, where it saved them, and what the run used:
 
 ```text
 ---
-Tokens: input 812, output 640, total 1,452 (cache read 0, cache write 0)
-Model: claude-haiku-5-5 | Prompt: requirements-v1 | Request ID: req_...
+Saved: /path/to/agentic-sdlc-platform/.workspaces/<run ID>/output/requirements.json
+Model requests: 3 | Tool calls: 6 | Corrections: 0
+Tokens: input 9,214, output 2,020, total 11,234 (cache read 0, cache write 0)
+Model: claude-haiku-5-5 | Prompt: requirements-v2 | Request ID: req_...
 ```
 
-It also writes one JSON log record to stderr, with the outcome, model, stop reason, token
-counts, duration and request ID. The record never contains the idea, the prompt, the
-model's output or a credential. Add `2>/dev/null` to hide it, along with any error messages.
+(Illustrative numbers.) A person must review the result: it has a valid structure, but its content can be
+wrong.
+
+`ask` also writes a JSON log to stderr: one line for each request and tool call, and a final one with the
+outcome and totals. It never contains the idea, the prompt, file paths or contents, the model's output or a
+credential. Add `2>/dev/null` to hide it, along with any error messages.
 
 The settings are optional environment variables:
-- `AGENTIC_SDLC_LLM_MODEL` (default `claude-haiku-5-5`);
-- `AGENTIC_SDLC_LLM_MAX_TOKENS` (default 8,000);
-- `AGENTIC_SDLC_LLM_EFFORT` (default `medium`);
-- `AGENTIC_SDLC_LLM_TIMEOUT_SECONDS` (default 60);
-- `AGENTIC_SDLC_LLM_MAX_RETRIES` (default 2);
-- `AGENTIC_SDLC_ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AGENTIC_SDLC_LLM_MODEL` | `claude-haiku-5-5` | Must be verified for tool use |
+| `AGENTIC_SDLC_LLM_MAX_TOKENS` | 8,000 | Output tokens per request |
+| `AGENTIC_SDLC_LLM_EFFORT` | `medium` | How much the model thinks |
+| `AGENTIC_SDLC_LLM_TIMEOUT_SECONDS` | 60 | Per request |
+| `AGENTIC_SDLC_LLM_MAX_RETRIES` | 2 | Not used by `ask`, which never retries automatically |
+| `AGENTIC_SDLC_ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | |
+| `AGENTIC_SDLC_RUN_MAX_MODEL_REQUESTS` | 10 | Per run |
+| `AGENTIC_SDLC_RUN_MAX_TOOL_CALLS` | 20 | Per run |
+| `AGENTIC_SDLC_RUN_MAX_TOOL_RESULT_BYTES` | 65,536 | Content read from the project, per run |
+| `AGENTIC_SDLC_RUN_MAX_ESTIMATED_TOKENS` | 100,000 | Per run. An estimate, **not a billing limit** |
+| `AGENTIC_SDLC_RUN_MIN_OUTPUT_TOKENS` | 2,000 | Budget that must be left to send a request |
+| `AGENTIC_SDLC_RUN_MAX_SECONDS` | 300 | Per run |
+| `AGENTIC_SDLC_WORKSPACE_RETENTION_DAYS` | 30 | Older saved results are deleted by the next `ask` |
 
 `uv run agentic-sdlc --help` lists them, with the exit codes: 0 success, 1 model request
-failed, 2 usage error, 3 configuration error, 4 invalid idea, 70 internal error,
-130 interrupted. Results aren't stored or shown in the dashboard yet. Details are in
+failed, 2 usage error, 3 configuration or workspace error, 4 invalid idea, 5 limit reached,
+6 no valid answer, 7 result not saved, 70 internal error, 130 interrupted. Results aren't stored in
+the database or shown in the dashboard yet. Details are in
 [architecture: CLI](docs/architecture.md#cli-stage-2).
 
 ### Development
@@ -230,8 +252,9 @@ uv run ruff check          # linting
 uv run mypy                # type checking
 ```
 
-One further test runs the requirements agent against the real Anthropic API, with at most
-one **billed** completion request. It's skipped unless you opt in, and CI never runs it. It
+One further test runs `ask` against the real Anthropic API, with at most four **billed** completion
+requests and a budget of 30,000 estimated tokens. It checks tool use, structure, saving and grounding
+([details](docs/architecture.md#live-validation)). It's skipped unless you opt in, and CI never runs it. It
 uses the same credentials as the [command line](#command-line-requirements-agent):
 
 ```bash
@@ -344,7 +367,7 @@ not affected.
 - **Illustrative costs:** token counts are simulated, and costs use illustrative prices of
   $3 per million input tokens and $15 per million output tokens. They are not billing data.
 - **No live agents in the dashboard:** nothing on the dashboard is produced by an AI model
-  yet. The command-line requirements agent's results aren't stored.
+  yet. The command-line requirements agent saves its results as local files only.
 - **Read-only:** approvals are displayed, not actionable.
 - **Demo scale:** metrics are aggregated in Python, which suits the demo dataset; larger
   live datasets will need SQL aggregation and additional indexes.
@@ -366,11 +389,15 @@ not affected.
   modules; all SQL is in one repository class with parameterized queries.
 - **Simulated and live share one model:** the dashboard is built on the data model that live
   runs will use, so it is not a mock-up.
+- **Least privilege for agents:** the requirements agent has two read-only tools, limited to a
+  disposable copy of the sample project, and fixed limits per run. No agent can write files.
+- **Agent output is untrusted:** it is validated against a strict model and printed without terminal
+  controls. Text in project files can still influence it, so a person must review it.
 - **Supply chain:** dependencies pinned in `uv.lock`; htmx vendored with its license and
   checksum; the Tailwind binary verified against its published checksum.
 
-Planned agent-side controls (workspace-restricted tools, least privilege per agent, secret
-redaction, prompt-injection tests, human approval gates and cost budgets) are described in the
+Planned agent-side controls (permissions enforced by an orchestrator, secret redaction, a wider set of
+prompt-injection tests, human approval gates and cost tracking) are described in the
 [roadmap](docs/roadmap.md).
 
 ## Status and roadmap
@@ -382,9 +409,9 @@ redaction, prompt-injection tests, human approval gates and cost budgets) are de
 | Documentation: README, architecture, ADRs | Implemented |
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
-| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; one manual live `ask` and one run of the opt-in live integration test succeeded) |
-| Tools and structured outputs (Stage 3): requirements model, output schemas, [sample project](examples/acme-bookstore/README.md) and [workspace](docs/architecture.md#workspace-stage-3) | In progress (tested offline; not used by an agent yet) |
-| Live agents: tools, orchestration, specialized agents, review and testing, approval gates, observability and cost budgets | Planned (roadmap Stages 3–8) |
+| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; the plain-text version also succeeded twice with the real API) |
+| Tools and structured outputs (Stage 3): [workspace](docs/architecture.md#workspace-stage-3), read-only [tools](docs/architecture.md#tools-stage-3), [bounded runs](docs/architecture.md#bounded-agent-runs-stage-3) and a requirements agent that uses them | **Implementation complete** (tested offline), live validation pending |
+| Live agents: orchestration, specialized agents, review and testing, approval gates, observability and cost tracking | Planned (roadmap Stages 4–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 
 The full plan, with objectives and definitions of done for each stage, is in

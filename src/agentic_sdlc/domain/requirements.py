@@ -1,4 +1,4 @@
-"""Structured requirements: what the requirements agent will return (ADR-0009, section 5).
+"""Structured requirements: what the requirements agent returns (ADR-0009, section 5).
 
 These models are the application's authority on whether requirements are acceptable. A provider
 may shape its answer with a JSON Schema, but only validation here enforces every rule.
@@ -71,7 +71,7 @@ class _RequirementsModel(DomainModel):
 
 
 class Assumption(_RequirementsModel):
-    """Something the idea does not state but a requirement relies on."""
+    """Something a requirement relies on that neither the idea nor the project states."""
 
     # The label comes last on purpose: with structured output, a list can stop after one item
     # when each item ends in long free text (Anthropic troubleshooting guide).

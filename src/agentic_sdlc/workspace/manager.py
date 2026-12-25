@@ -177,6 +177,7 @@ class WorkspaceManager:
                 yield run
             finally:
                 if run is not None:
+                    run.cleanup_failed = True  # until proven otherwise, even if interrupted
                     run._close()
                 removed = _remove_leftovers(run_id, workspaces_fd)
                 if run is not None:

@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); Steps 1 to 3 done: structured requirements models, provider-neutral output schemas, and the sample project with its workspace; Step 4 done: the provider-neutral tool-use contract, the tool set and the file tools; Step 5 done: the bounded loop; all tested offline; not used by a production agent yet |
+| 3 | Tools and structured outputs | 🟨 In progress | **Implementation complete, live validation pending.** Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline. The stage is done when the opt-in live test has passed |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -65,7 +65,7 @@ in part.
 
 | Stage | What it adds to traceability | Status |
 |---|---|---|
-| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | 🟨 Models done; agent not started |
+| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | 🟨 Implemented; live validation pending |
 | 4 | Requirements stored as a run artifact, with an identity and version that later artifacts can refer to | ⬜ Not started |
 | 5 | Design decisions, tasks and code changes that record the stories they address | ⬜ Not started |
 | 6 | Tests linked to acceptance criteria, review findings linked to stories, and coverage gaps reported | ⬜ Not started |
@@ -224,14 +224,14 @@ passing CI for Steps 5 to 7.
 
 **Progress:**
 - **Design, done:** [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) (Accepted) covers the tool-use loop, its limits, structured output and the workspace sandbox.
-- **Step 1, done:** the `Requirements` domain model that item 4 will return, with labelled stories and assumptions, strict validation, named error types and offline tests. No agent uses it yet.
-- **Step 2, done:** the provider-neutral output schema for item 4. `LLMRequest` can carry a schema generated from a Pydantic model, and the Anthropic adapter converts and sends it. Tested offline only; no agent uses it yet.
-- **Step 3, done:** item 1, and the foundation for item 3: the sample project, and the `workspace` package with a private copy for each run, a read-only file view, atomic saving and 30-day retention. Tested offline only; no agent, tool or command uses it yet. See [Workspace](architecture.md#workspace-stage-3).
-- **Step 4A, done:** the provider-neutral contract for tool use, needed for item 2: tool definitions, calls and results, assistant turns that are sent back unchanged, and input token counting. Tested offline only; no agent uses it yet. See [LLM boundary contract](architecture.md#llm-boundary-contract-stage-2).
+- **Step 1, done:** the `Requirements` domain model that item 4 will return, with labelled stories and assumptions, strict validation, named error types and offline tests.
+- **Step 2, done:** the provider-neutral output schema for item 4. `LLMRequest` can carry a schema generated from a Pydantic model, and the Anthropic adapter converts and sends it.
+- **Step 3, done:** item 1, and the foundation for item 3: the sample project, and the `workspace` package with a private copy for each run, a read-only file view, atomic saving and 30-day retention. See [Workspace](architecture.md#workspace-stage-3).
+- **Step 4A, done:** the provider-neutral contract for tool use, needed for item 2: tool definitions, calls and results, assistant turns that are sent back unchanged, and input token counting. See [LLM boundary contract](architecture.md#llm-boundary-contract-stage-2).
 - **Step 4B, done:** item 3: an immutable tool set that authorizes, checks and runs calls, and the tools `list_files`, `read_file` and `write_file`. `write_file` isn't granted to any agent, and write access still needs its own ADR. See [Tools](architecture.md#tools-stage-3).
-- **Step 5, done:** items 2 and 5, and the content correction of item 4: `BoundedAgent` runs tools within fixed limits and returns validated output. Tested offline only; no production agent uses it yet. See [Bounded agent runs](architecture.md#bounded-agent-runs-stage-3).
-- **Next, Step 6:** the agent and CLI, end-to-end validation and the opt-in live test.
-- **Remaining:** the rest of item 4: the requirements agent returning its stories as the validated model.
+- **Step 5, done:** items 2 and 5, and the content correction of item 4: `BoundedAgent` runs tools within fixed limits and returns validated output. See [Bounded agent runs](architecture.md#bounded-agent-runs-stage-3).
+- **Step 6, done:** the rest of item 4, and all items connected: `RequirementsAgent` inspects the project with `list_files` and `read_file` only, uses the prompt `requirements-v2`, and returns validated requirements, which `ask` saves and prints. Limits come from environment variables, and a JSON log records each request and tool call. End-to-end tests run the whole command offline, including blocked paths, planted instructions, failures and interruptions. See [RequirementsAgent](architecture.md#requirementsagent), [Context retrieval and grounding](architecture.md#context-retrieval-and-grounding-stage-3) and [CLI](architecture.md#cli-stage-2).
+- **Pending: live validation.** The updated opt-in test runs the real command once, and checks tool use, conversation replay, structure, saving and grounding. It has not been run yet. See [Live validation](architecture.md#live-validation).
 
 ---
 
