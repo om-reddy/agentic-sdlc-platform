@@ -287,7 +287,7 @@ class TestRequestOutputSchema:
     def test_plain_text_requests_gain_only_default_fields_when_serialized(self) -> None:
         data = request().model_dump(mode="json")
         stage_3: dict[str, Any] = {"output_schema": None, "tools": [], "tool_choice": "auto"}
-        for name, default in {**stage_3, "timeout_seconds": None}.items():
+        for name, default in {**stage_3, "timeout_seconds": None, "allow_retries": True}.items():
             assert data.pop(name) == default
         assert set(data) == {"model", "system", "messages", "max_tokens", "effort"}
         # A request serialized before the fields existed is still valid and equal.

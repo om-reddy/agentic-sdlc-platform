@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); Steps 1 to 3 done: structured requirements models, provider-neutral output schemas, and the sample project with its workspace; Step 4 done: the provider-neutral tool-use contract, the tool set and the file tools; all tested offline; not used by an agent yet |
+| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); Steps 1 to 3 done: structured requirements models, provider-neutral output schemas, and the sample project with its workspace; Step 4 done: the provider-neutral tool-use contract, the tool set and the file tools; Step 5 done: the bounded loop; all tested offline; not used by a production agent yet |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -229,9 +229,9 @@ passing CI for Steps 5 to 7.
 - **Step 3, done:** item 1, and the foundation for item 3: the sample project, and the `workspace` package with a private copy for each run, a read-only file view, atomic saving and 30-day retention. Tested offline only; no agent, tool or command uses it yet. See [Workspace](architecture.md#workspace-stage-3).
 - **Step 4A, done:** the provider-neutral contract for tool use, needed for item 2: tool definitions, calls and results, assistant turns that are sent back unchanged, and input token counting. Tested offline only; no agent uses it yet. See [LLM boundary contract](architecture.md#llm-boundary-contract-stage-2).
 - **Step 4B, done:** item 3: an immutable tool set that authorizes, checks and runs calls, and the tools `list_files`, `read_file` and `write_file`. `write_file` isn't granted to any agent, and write access still needs its own ADR. See [Tools](architecture.md#tools-stage-3).
-- **Next, Step 5:** the bounded loop with its limits and the content correction.
-- **Then, Step 6:** the agent and CLI, end-to-end validation and the opt-in live test.
-- **Remaining:** items 2 and 5; and the rest of item 4: the agent's use of the model and schema, and the content correction.
+- **Step 5, done:** items 2 and 5, and the content correction of item 4: `BoundedAgent` runs tools within fixed limits and returns validated output. Tested offline only; no production agent uses it yet. See [Bounded agent runs](architecture.md#bounded-agent-runs-stage-3).
+- **Next, Step 6:** the agent and CLI, end-to-end validation and the opt-in live test.
+- **Remaining:** the rest of item 4: the requirements agent returning its stories as the validated model.
 
 ---
 

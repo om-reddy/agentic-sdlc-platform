@@ -1457,6 +1457,29 @@ class TestRetries:
             make_client(recorder, max_retries=2).complete(ask())
         assert len(recorder.requests) == 3
 
+    @pytest.mark.parametrize("operation", ["complete", "count_input_tokens"])
+    def test_a_request_can_forbid_retries_whatever_the_client_is_configured_to_do(
+        self, operation: str
+    ) -> None:
+        recorder = Recorder(failure(529, retry=True), failure(529, retry=True), ok(), ok())
+        client = make_client(recorder, max_retries=2)
+        with pytest.raises(LLMServiceError):
+            getattr(client, operation)(ask(allow_retries=False))
+        assert len(recorder.requests) == 1
+        # The client itself is unchanged: an ordinary request is still retried.
+        client.complete(ask())
+        assert len(recorder.requests) == 3
+
+    def test_forbidding_retries_changes_nothing_else_in_the_request(self) -> None:
+        recorder = Recorder(ok(), ok())
+        client = make_client(recorder, max_retries=2)
+        client.complete(ask())
+        client.complete(ask(allow_retries=False))
+        first, second = recorder.requests
+        assert (first.url, first.content) == (second.url, second.content)
+        assert dict(first.headers) == dict(second.headers)
+        assert first.extensions["timeout"] == second.extensions["timeout"]
+
     def test_zero_retries_sends_one_request(self) -> None:
         recorder = Recorder(failure(503, retry=True))
         with pytest.raises(LLMServiceError):

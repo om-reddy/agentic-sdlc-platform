@@ -60,21 +60,21 @@ models are shared by every layer.
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
-| Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result with one logical LLM request: the `SDLCBaseAgent` base class (`base.py`), the agent models `ModelOptions` and `AgentResult` (`models.py`), `AgentInputError` (`errors.py`) and the first agent, `RequirementsAgent` (`requirements.py`). See [Agents](#agents-stage-2). |
+| Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result. `SDLCBaseAgent` (`base.py`) sends one logical LLM request, and `RequirementsAgent` (`requirements.py`) uses it. `BoundedAgent` (`bounded.py`, Stage 3) may use tools and send several requests within limits; no production agent uses it yet. Also the agent models (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
 | Workspace (Stage 3, in progress) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used only by the tools. See [Workspace](#workspace-stage-3). |
-| Tools (Stage 3, in progress) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). Not used by an agent or the CLI yet. See [Tools](#tools-stage-3). |
+| Tools (Stage 3, in progress) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). Used by `BoundedAgent`; not granted to a production agent or used by the CLI yet. See [Tools](#tools-stage-3). |
 | CLI (Stage 2, in progress) | `agentic_sdlc.cli` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads the settings, creates `AnthropicClient`, passes it to `RequirementsAgent`, prints the result and writes one JSON log record per `ask`. See [CLI](#cli-stage-2). |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
 results and domain models; they never query the database. The LLM package imports only the
 standard library and Pydantic: no provider SDK and no other application package, which tests
 enforce. The agents package imports the provider-neutral `agentic_sdlc.llm` package (never
-`anthropic_client.py`) and, for `AgentRole` only, `agentic_sdlc.domain`; it never imports a
-provider SDK, the web application, services or storage, which tests also enforce. The CLI
+`anthropic_client.py`), `agentic_sdlc.tools` and, for `AgentRole` only, `agentic_sdlc.domain`;
+it never imports the workspace directly, a provider SDK, the web application, services or storage, which tests also enforce. The CLI
 imports only `agentic_sdlc.agents` and `agentic_sdlc.llm`. It imports the adapter only inside
 its default client factory, never at module level, and never imports the Anthropic SDK
 directly; tests enforce both. The workspace package imports only the standard library and
-Pydantic, and no other package uses it yet, which tests also enforce.
+Pydantic, and only the tools package uses it, which tests also enforce.
 
 ## Request and response flow
 
@@ -228,7 +228,8 @@ and human review remain the evidence.
 - **Raw validation errors aren't safe to log or display.** `hide_input_in_errors` removes
   rejected values from the error text, but `errors()` and `json()` still contain them, and the
   name of an unexpected field, which a model can choose, appears everywhere, including the
-  error location. Sanitized correction messages are a later part of Stage 3.
+  error location. `BoundedAgent` therefore builds its
+  [correction messages](#validation-feedback) from known field names only.
 - **An extra error is possible.** If every criterion in a story is invalid, Pydantic also
   reports the list as `too_short`.
 
@@ -406,13 +407,12 @@ never tighten it, because valid answers would become impossible.*
   test in ADR-0009, section 9, will check that once the agent uses schemas.
 
 **Tool use and conversations (Stage 3).** The contract can offer tools, carry the model's tool
-calls and their results, and count input tokens. It is implemented and tested offline. **No
-agent uses it yet**: the tools, the loop that runs them and its limits are later steps of
-[ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
+calls and their results, and count input tokens. It is implemented and tested offline.
+[`BoundedAgent`](#bounded-agent-runs-stage-3) uses it, but no production agent does yet.
 
 ```mermaid
 sequenceDiagram
-    participant Caller as Caller (planned: the tool loop)
+    participant Caller as Caller (BoundedAgent)
     participant Client as LLMClient
     participant API as Model service
 
@@ -438,7 +438,7 @@ sequenceDiagram
   between requests, so each request carries the whole conversation. The caller only adds to the
   end. It must keep the system prompt, tools and earlier messages the same, because Claude's
   thinking blocks are valid only in the conversation that produced them. One request can't show
-  what an earlier one held, so the planned loop must ensure this.
+  what an earlier one held, so the loop ensures this.
 - **Encapsulation.** `OpaqueProviderContent` holds everything the provider returned for a turn,
   including encrypted reasoning and block types we don't know. Only the adapter that created it
   reads it. Other code uses the visible text and tool calls.
@@ -460,7 +460,7 @@ sequenceDiagram
 | Arguments and provider content are strict JSON: unique keys, finite numbers, valid Unicode | `ToolCall`, `OpaqueProviderContent` |
 | Stop reason, text and tool calls agree | `LLMResponse`, and the adapter |
 | The model called a tool although none was offered, or tools were disabled | Adapter: `LLMResponseError` |
-| The tool exists, and the arguments fit its model | **The caller** (planned). A strict schema doesn't replace this |
+| The tool exists, and the arguments fit its model | **The caller**: `ToolSet`. A strict schema doesn't replace this |
 
 - **Sizes:** at most 20 tools per request. Tool names have at most 128 characters, call IDs 256,
   one call's arguments 250,000 and one turn's provider content 2,000,000. The last three are
@@ -478,8 +478,8 @@ request, but it isn't a deadline. The SDK applies it to each wait: for a connect
 new piece of data. In a local test, a 0.6-second timeout let a response that arrived slowly finish
 after about 2 seconds. This settles a question that ADR-0009 left open.
 
-- The planned loop must check the time left before and after every provider operation, including
-  token counting. An overrun is then detected when the operation returns, but not interrupted.
+- The loop checks the time left before and after every provider operation, including token
+  counting. An overrun is then detected when the operation returns, but not interrupted.
 - A run can therefore last longer than its time limit. Stage 3 accepts this. A hard deadline would
   need threads or streaming, which aren't justified for this alone.
 
@@ -519,6 +519,9 @@ the SDK.
 - **Retries and timeouts:** handled by the SDK with the configured values; the adapter adds no
   retry loop. The SDK retries connection errors and status codes 408, 409, 429 and 500 and
   above. Each retried attempt may be billed.
+- **A request can forbid retries:** with `allow_retries=False`, the adapter makes at most one
+  attempt, whatever the configured count is. This covers completions and token counting. The
+  default is `True`, so `ask` still behaves as before.
 
 | Provider stop reason | Result |
 |---|---|
@@ -566,8 +569,9 @@ orchestrator or storage code calls it, and its results aren't stored. The ordina
 `FakeLLMClient` only. Against the real API, one `ask` and one run of the opt-in live
 integration test, both started by hand, have succeeded.
 
-The package exports `SDLCBaseAgent`, `ModelOptions`, `AgentResult`, `AgentInputError`,
-`RequirementsAgent` and `InvalidIdeaError`.
+For this kind of agent, the package exports `SDLCBaseAgent`, `ModelOptions`, `AgentResult`,
+`AgentInputError`, `RequirementsAgent` and `InvalidIdeaError`. Agents that use tools have a separate
+base class: see [Bounded agent runs](#bounded-agent-runs-stage-3).
 
 ### Base agent lifecycle
 
@@ -727,8 +731,8 @@ U+FE0F; non-breaking spaces inside the idea; the bidirectional marks LRM, RLM an
 
 **Current limitations of the agent.**
 - **Plain-text output.** The result is the model's Markdown text, unparsed. Nothing checks
-  that it has the four sections, the story counts or the criteria format. Structured output
-  and its validation are Stage 3.
+  that it has the four sections, the story counts or the criteria format. Moving it to structured
+  output is the next step of Stage 3.
 - **No persistence.** Results aren't stored. No run, event or artifact record is written,
   and the dashboard doesn't show agent output.
 - **No live-model guarantee.** Tests check what is sent and how responses and errors are
@@ -964,8 +968,9 @@ before generated code is run.
 The `agentic_sdlc.tools` package defines what an agent can be allowed to do, and checks every call. It
 implements the tool parts of [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
 
-**Implemented:** the package and its offline tests. **Planned:** the loop that runs calls from a model,
-with its limits on calls, blocked paths, total content and time. No agent uses the package yet.
+**Implemented:** the package, and the [bounded loop](#bounded-agent-runs-stage-3) that runs a model's
+calls, both tested offline. **Planned:** giving the read-only tools to `RequirementsAgent`. No production
+agent uses the package yet.
 
 ```mermaid
 flowchart LR
@@ -1014,7 +1019,7 @@ flowchart LR
 | **Expected** | Unknown tool, invalid arguments, missing file, blocked path, result over 32 KiB | A `ToolOutcome` with a reason code and a fixed message. The model sees the message, and the run can continue |
 | **Unexpected** | A bug, or a tool used after its run ended | `ToolExecutionError`. The model sees nothing, and the run must end |
 
-- `is_blocked` marks a refused path. The planned loop ends the run at the third one.
+- `is_blocked` marks a refused path. The loop ends the run at the third one.
 - The 32 KiB limit counts UTF-8 bytes, not characters. A larger result is replaced, never cut short.
 - Messages never contain arguments, paths or file contents. The original exception stays in
   `__context__` and may contain them, so it must not be logged.
@@ -1022,9 +1027,185 @@ flowchart LR
 ### Boundaries
 
 `tools` imports only the workspace, Pydantic and a few standard modules. It doesn't import `os` or
-anything that opens files, starts programs or uses the network. It also doesn't import `llm`: the
-planned loop converts each `Tool` to a `ToolDefinition`. Two limits are therefore repeated in both
+anything that opens files, starts programs or uses the network. It also doesn't import `llm`:
+`BoundedAgent` converts each `Tool` to a `ToolDefinition`. Two limits are therefore repeated in both
 packages, and a test keeps them equal.
+
+## Bounded agent runs (Stage 3)
+
+`BoundedAgent` (`agents/bounded.py`) is the base class for agents that use tools. It implements the loop,
+limits and content correction of [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
+
+**Implemented:** the loop and its offline tests. **Planned (Step 6):** `RequirementsAgent` as its first
+production agent, logging in the CLI, and an opt-in live test. Until then, nothing here has been tried with
+a real model. `SDLCBaseAgent` is unchanged.
+
+**Bounded autonomy** is the main idea. The model chooses what to look at and in which order. The
+application decides which tools exist, how much a run may use, and whether the answer is acceptable. No
+model output can change those rules.
+
+```mermaid
+flowchart TD
+    start["First message"] --> count["Count input tokens"]
+    count --> fits{"Time and token<br/>budget left?"}
+    fits -->|no| limit["AgentLimitError"]
+    fits -->|yes| send["Send one completion request"]
+    send -->|"LLMError"| llm["The same LLMError"]
+    send -->|"tool calls"| batch{"Whole batch<br/>allowed?"}
+    batch -->|no| limit
+    batch -->|yes| tools["Run each call in order"]
+    tools -->|"third blocked path,<br/>time or results limit"| limit
+    tools -->|"unexpected failure"| failure["ToolExecutionError"]
+    tools --> count
+    send -->|answer| valid{"Valid, and<br/>in time?"}
+    valid -->|yes| done["BoundedResult"]
+    valid -->|"too late"| limit
+    valid -->|"invalid, first time"| correct["Add correction message"]
+    correct --> count
+    valid -->|"invalid again"| output["AgentOutputError"]
+```
+
+### What an agent provides
+
+The same four members as `SDLCBaseAgent`, and two more:
+
+| Member | Purpose |
+|---|---|
+| `allowed_tools` | Names of the only tools the agent may ever be given. Any other tool makes construction fail |
+| `output_model` | The Pydantic model that decides whether an answer is valid. The output schema is generated from it |
+
+- **Generics.** `BoundedAgent[Requirements]` means that `run()` returns a `BoundedResult` whose `output`
+  is a `Requirements`. mypy checks this.
+- **Reuse.** An agent holds only what never changes. Each run has its own private object for messages,
+  counts and correction state, so nothing carries over, even after a failure.
+
+### Requests
+
+| Purpose | When | Tools |
+|---|---|---|
+| `tools` | Requests 1 to N−2, while tool calls and result space are left | Allowed |
+| `final` | Request N−1, or earlier when either is used up | Disabled |
+| `correction` | Directly after the first invalid answer. The run ends after it | Disabled |
+
+- **Two requests are reserved.** N is the request limit: 10 by default, and at least 3. The last two can
+  never use tools, so tool use can't consume the room for an answer and its correction.
+- **Append-only conversation.** Messages are only added. The system prompt, tool definitions and output
+  schema are built once and never change. Only `tool_choice`, `max_tokens` and the timeout do.
+- **No automatic retries.** Every request, including token counting, has `allow_retries=False`. A hidden
+  retry could otherwise spend tokens and time that the run doesn't see.
+
+### Limits
+
+`RunLimits` holds the settings. Three blocked paths and one correction are fixed.
+
+| Limit | Default | When it is reached |
+|---|---|---|
+| Model requests | 10 | The reserved requests end the run first |
+| Tool calls | 20 | Tools are disabled. A batch with too many calls ends the run, and **none** of it runs |
+| Tool results | 64 KiB | Tools are disabled. See below for a result that doesn't fit |
+| Blocked paths | 3 | The run ends at once |
+| Time | 300 s | The run ends |
+| Estimated tokens | 100,000 | The run ends if fewer than 2,000 would be left for an answer |
+
+**Tool results.** Everything sent back counts, in UTF-8 bytes, including error messages. A result that
+doesn't fit is replaced by a fixed error. If even that doesn't fit, the run ends and the incomplete batch is
+never sent. The limit is therefore never exceeded.
+
+**Resource reservation.** Before each request, the loop counts the input and reserves that estimate plus
+`max_tokens`. `max_tokens` is reduced if the budget requires it. The response's actual usage then replaces
+the reservation.
+
+- **Two kinds of request.** Token counting is free, so it uses time but not the token budget or the request
+  limit. If it fails, the run ends, because guessing would defeat the budget.
+- **What is counted.** Input, output, cache-read and cache-creation tokens. Anthropic reports them
+  separately, so adding them counts nothing twice. Thinking is already part of the output.
+- **It isn't a billing ceiling.** The input is an estimate, so actual usage can exceed the budget. The run
+  then runs no more tools and sends nothing more. A valid answer that has already arrived is still accepted.
+  `budget_overrun_tokens` in the run summary shows any excess.
+  Cache reads count like other tokens although they cost less.
+- **Unconfirmed usage.** If a request fails without reporting usage, or is interrupted, its reservation is
+  reported as `unconfirmed_tokens`. The provider may have billed any part of it, or nothing.
+
+**Cooperative deadlines.** The loop checks the time before and after each provider operation and tool call,
+and again before it accepts an answer. A running operation is never interrupted, so a run can end late by the
+length of one operation. A valid answer that arrives too late is discarded. Each request's timeout is the
+smaller of 60 seconds and the time left.
+
+### Validation feedback
+
+The output schema guides the model, but the application decides:
+
+1. The text must be strict JSON: unique keys, finite numbers and valid Unicode. Pydantic alone would keep the
+   last of two equal keys.
+2. The complete Pydantic model must accept it, including rules that a schema can't express.
+
+The first failure of either check is sent back as a correction request, with at most 20 problems:
+
+```text
+Your answer was not valid. Fix these problems and give the complete answer again:
+- user_stories.0.label: string_pattern_mismatch
+- (unlisted field): extra_forbidden
+```
+
+- It contains only list positions, field names from our own schema, and error types. An invented field name
+  is replaced, because text from the model could otherwise return as an instruction.
+- Refusals, truncated or empty answers, failed requests and reached limits are never corrected. They aren't
+  content mistakes.
+
+### How a run ends
+
+Every run ends, with a valid answer or with exactly one error. If several apply, the first one in this table
+is raised:
+
+| Order | Error | Meaning |
+|---|---|---|
+| 1 | `LLMError` | A request or token count failed. Passed through unchanged, even if time also ran out |
+| 2 | `AgentLimitError` | A limit was reached; `limit` says which. Also when there is no time or budget for a correction |
+| 3 | `AgentOutputError` | The corrected answer was invalid too |
+
+`ToolExecutionError` ends the run directly when a tool fails unexpectedly. Later calls don't run and nothing
+more is sent. `AgentInputError` means that nothing was sent at all.
+
+Termination is **deterministic**: the loop has a fixed number of rounds, and the same answers, tool results
+and times always give the same outcome. Tests can therefore cover every path with scripted answers and a fake
+clock.
+
+### Observing a run
+
+The loop doesn't write logs. It passes events to an *observer*, a function supplied by the caller:
+
+| Event | Main content |
+|---|---|
+| `ModelRequestEvent` | Purpose, estimate, `max_tokens`, usage, stop reason, request ID, error type |
+| `ToolCallEvent` | Registered tool name or `unknown`, status, reason code, size, duration |
+| `RunSummary` | Totals, budget overrun, unconfirmed tokens, and the limit or error type that ended the run. Always last |
+
+- **Safe to log.** Events never contain prompts, paths, arguments, call IDs, results, model output or
+  exception text. A tool name invented by the model is reported as `unknown`.
+- **A failing observer never changes a run.** Its exception is dropped and counted in `observer_failures`. It
+  can't lose a finished answer or hide the error that ended the run. Ctrl+C still interrupts.
+- **The result isn't an event.** `BoundedResult.output` holds model output. It is left out of `repr`, but not
+  of `model_dump()`.
+
+### Additions to ADR-0009
+
+Approved in review. ADR-0009 itself is unchanged.
+
+| Topic | ADR-0009 | Implemented |
+|---|---|---|
+| Tool results | Successful results count toward the 64 KiB | Error messages count too, and the limit `tool_results` can end a run |
+| Time | Checked before each operation | Also after each, and before accepting an answer |
+| Final answer | Checked by Pydantic | Strict JSON is checked first |
+| Retries | Off for bounded runs | Each request forbids them, so it doesn't depend on the caller's settings |
+| Run summary | A fixed list of fields | Adds `budget_overrun_tokens` and `observer_failures` |
+
+### Known limits
+
+- Pydantic checks rules that involve several fields only after the fields themselves are valid. One
+  correction may therefore not reveal every problem.
+- Text in project files can still try to influence the model. The limits restrict what it can cause, not what
+  the model writes.
+- The tests prove the application's rules, not how a real model behaves.
 
 ## CLI (Stage 2)
 
@@ -1197,7 +1378,10 @@ Summarized from [ADR-0004](adr/0004-read-only-dashboard-security.md):
   checksum; the Tailwind CLI download is verified against a published checksum.
 
 - **Workspace (Stage 3):** file access limited to a private, disposable project copy; not
-  connected to an agent yet. See [Workspace](#workspace-stage-3).
+  connected to a production agent yet. See [Workspace](#workspace-stage-3).
+- **Bounded runs (Stage 3):** an agent can use only the tools on its own allowlist, and every run has
+  fixed limits; no production agent uses this yet. See
+  [Bounded agent runs](#bounded-agent-runs-stage-3).
 
 Planned agent-side controls (workspace-restricted tools, least privilege per agent, secret
 redaction, prompt-injection tests, cost budgets) are described in the
@@ -1255,8 +1439,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
   line, and its results aren't stored (see [CLI](#cli-stage-2)).
 - Requirements traceability has only its foundation: a validated model that no agent or stored
   artifact uses yet (see [Requirements traceability](#requirements-traceability)).
-- The workspace isn't connected to an agent, a tool or the CLI yet, and it isn't an
-  operating-system sandbox (see [Workspace](#workspace-stage-3)).
+- The workspace, the tools and `BoundedAgent` aren't connected to a production agent or the CLI yet.
+  The workspace isn't an operating-system sandbox (see [Workspace](#workspace-stage-3)).
 - No authentication, and therefore no approval actions in the dashboard yet.
 - Metrics aggregate rows in Python. This is suitable for demo scale; large live datasets will
   need SQL aggregates and additional indexes.

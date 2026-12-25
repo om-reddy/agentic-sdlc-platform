@@ -7,7 +7,8 @@ counting follow ADR-0009.
 
 - **Request values win:** model, ``max_tokens`` and effort come from the request. Settings
   supply only connection details: base URL, credentials, timeout and retry count.
-- **Retries:** the SDK retries with the configured count; this module adds no retry loop.
+- **Retries:** the SDK retries with the configured count, or never if the request has
+  ``allow_retries=False``; this module adds no retry loop.
 - **Effort:** sent only to models listed in ``EFFORT_SUPPORTED_MODELS``, omitted otherwise.
 - **Output schema:** converted by the SDK's ``transform_schema`` and sent as
   ``output_config.format``. Only a small subset of JSON Schema is accepted, because the SDK
@@ -208,6 +209,13 @@ class AnthropicClient:
                 http_client=http_client,
             )
 
+    def _sdk_for(self, request: LLMRequest) -> anthropic.Anthropic:
+        """The SDK client, without automatic retries if the request forbids them.
+
+        The copy shares the original's connections and credentials, so there is nothing to close.
+        """
+        return self._sdk if request.allow_retries else self._sdk.with_options(max_retries=0)
+
     def complete(self, request: LLMRequest) -> LLMResponse:
         """Send one logical request and return the model's usable answer.
 
@@ -216,7 +224,7 @@ class AnthropicClient:
         """
         params = _to_params(request)
         with _mapped_errors():
-            result = self._sdk.messages.create(max_tokens=request.max_tokens, **params)
+            result = self._sdk_for(request).messages.create(max_tokens=request.max_tokens, **params)
         # The SDK returns the raw body instead of a Message when it is not a JSON object.
         if not isinstance(result, Message):
             raise LLMResponseError(_UNREADABLE)
@@ -232,7 +240,7 @@ class AnthropicClient:
         """
         params = _to_params(request)
         with _mapped_errors():
-            result = self._sdk.messages.count_tokens(**params)
+            result = self._sdk_for(request).messages.count_tokens(**params)
         # The SDK doesn't check the type of the count. type() also rejects True, an int subclass.
         if (
             not isinstance(result, MessageTokensCount)

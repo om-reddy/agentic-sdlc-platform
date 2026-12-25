@@ -79,10 +79,14 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _normalize_json(value: str) -> tuple[Any, str]:
+def normalize_json(value: str) -> tuple[Any, str]:
     """Parse JSON text strictly. Returns the value and its text without optional whitespace.
 
     Key order is kept, because a provider may write its answer in schema order.
+
+    Raises:
+        ValueError: malformed JSON, duplicate keys, a non-finite number, invalid Unicode or
+            nesting that is too deep. The message is fixed.
     """
     try:
         parsed = json.loads(value, object_pairs_hook=_unique_keys)
@@ -99,7 +103,7 @@ def _normalize_json(value: str) -> tuple[Any, str]:
 
 
 def _normalize_schema(value: str) -> str:
-    schema, normalized = _normalize_json(value)
+    schema, normalized = normalize_json(value)
     if not isinstance(schema, dict) or schema.get("type") != "object":
         raise ValueError("must declare an object as its root type")
     if len(normalized) > MAX_OUTPUT_SCHEMA_CHARS:  # for example, 1e15 is written out in full
@@ -108,14 +112,14 @@ def _normalize_schema(value: str) -> str:
 
 
 def _normalize_arguments(value: str) -> str:
-    arguments, normalized = _normalize_json(value)
+    arguments, normalized = normalize_json(value)
     if not isinstance(arguments, dict):
         raise ValueError("must be a JSON object")
     return normalized
 
 
 def _normalize_provider_content(value: str) -> str:
-    return _normalize_json(value)[1]
+    return normalize_json(value)[1]
 
 
 def _within_result_limit(value: str) -> str:
@@ -361,6 +365,8 @@ class LLMRequest(_LLMModel):
     # None: use the client's setting. Not a deadline: a client may apply it to each wait for
     # data, so a slow answer can take longer in total.
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # False: the client must make at most one attempt, whatever its own setting is.
+    allow_retries: bool = True
 
     @model_validator(mode="after")
     def _check_role_order(self) -> Self:
