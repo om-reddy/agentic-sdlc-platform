@@ -141,8 +141,13 @@ class TestRenderBlueprint:
         )
         assert not re.search(r"^\s*- key: UV_PYTHON_PREFERENCE", self.blueprint, re.MULTILINE)
 
-    def test_free_plan_without_disk_or_secrets(self) -> None:
-        assert self._value("plan") == "free"
+    def test_paid_plan_and_custom_domain_are_declared(self) -> None:
+        # Render applies this file over its dashboard settings, so `free` would undo the upgrade.
+        assert self._value("plan") == "0.5c-512mb"
+        domains = re.search(r"^    domains:\n((?:      - .+\n)+)", self.blueprint, re.MULTILINE)
+        assert domains and domains.group(1).split() == ["-", "agentic-sdlc.arekuti.com"]
+
+    def test_no_disk_or_secrets(self) -> None:
         assert not re.search(r"^\s*disk:", self.blueprint, re.MULTILINE)  # no persistent disk
         assert "sync: false" not in self.blueprint  # Render's marker for secret values
         assert "generateValue" not in self.blueprint

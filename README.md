@@ -2,25 +2,32 @@
 
 [![CI](https://github.com/om-reddy/agentic-sdlc-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/om-reddy/agentic-sdlc-platform/actions/workflows/ci.yml)
 
-An engineering command center for AI-assisted software delivery: a platform in which
+An engineering command center for AI-assisted software delivery. The goal is a platform in which
 specialized agents take a feature request through requirements, design, code, review, test
 and release, with human approval at key decisions and full visibility into every step, token
 and cost.
 
-> **Live demo:** <https://agentic-sdlc-platform-abjd.onrender.com/>, a read-only dashboard
-> with no sign-in. It runs on a free hosting plan, so the first visit after a quiet period
-> can take about a minute while the service starts ([details](#deployment)).
+| Today | What it is |
+|---|---|
+| **Implemented** | A requirements agent that runs from the command line on a real AI model, and a read-only dashboard |
+| **Demonstrated with synthetic data** | The complete seven-stage workflow, as shown in the dashboard |
+| **Planned** | The orchestrator, the other agents, approval actions, and live runs in the dashboard |
+
+> **Live demo:** <https://agentic-sdlc.arekuti.com/>, a read-only dashboard with no sign-in
+> ([deployment details](#deployment)).
 >
 > **Current status:** the read-only dashboard is implemented and deployed, and runs on
 > **deterministic synthetic data** for Acme Bookstore, a fictional company. **Live AI agents
 > are not part of the dashboard yet.** The first agent, which turns a one-line feature idea
-> into validated user stories, runs from the [command line](#command-line-requirements-agent); the rest
-> are the next stages of the [roadmap](docs/roadmap.md).
+> into validated user stories, runs from the [command line](#command-line-requirements-agent) and has been
+> [validated with a real model](#measured-results); the rest are the next stages of the
+> [roadmap](docs/roadmap.md).
 
 ## Contents
 
 - [Problem and vision](#problem-and-vision)
 - [What is implemented](#what-is-implemented)
+- [Measured results](#measured-results)
 - [Requirements traceability](#requirements-traceability)
 - [Screenshots](#screenshots)
 - [Architecture](#architecture)
@@ -42,7 +49,8 @@ delivery process raises engineering questions: Which agent did what, and why? Wh
 get stuck or repeated? Which changes did a human approve? What did each feature cost? Can
 agents be prevented from touching anything outside their task?
 
-This project explores those questions by building a multi-agent SDLC platform with:
+This project explores those questions by building, stage by stage, a multi-agent SDLC platform. Its
+target design has:
 
 - a fixed, auditable **seven-stage workflow**: Intake → Requirements → Design → Code →
   Review → Test → Release
@@ -58,6 +66,12 @@ schema that live runs will use ([ADR-0006](docs/adr/0006-dashboard-first-sequenc
 
 ## What is implemented
 
+**Requirements agent** (command line): turns a one-line feature idea into validated user stories, after
+reading a copy of the sample project. See [Command line](#command-line-requirements-agent) and
+[Measured results](#measured-results).
+
+**Dashboard:** seven read-only pages. The runs, agents and results they show are synthetic.
+
 | Page | What it shows |
 |---|---|
 | **Overview** | Total runs, success rate, average cycle time, rework rate, approval outcomes, estimated cost per run, 14-day activity chart, status breakdown and recent runs |
@@ -70,6 +84,19 @@ schema that live runs will use ([ADR-0006](docs/adr/0006-dashboard-first-sequenc
 
 All metrics are calculated from the database by tested service functions; none are
 hardcoded. Every page labels its data as simulated.
+
+## Measured results
+
+The first agent reads the sample project through two read-only tools and returns validated requirements.
+Results as of 2026-12-24:
+
+| Question | Result |
+|---|---|
+| Does it work with a real model? | Two live runs of the wishlist idea succeeded, including a test that the answer uses a rule found only in the project's files |
+| What does a run cost? | **Estimate from one measured run:** about $0.004, for 22,932 tokens in 19 seconds. Calculated from list prices on that day, not from a bill; other runs will differ |
+| Is it safe if the model misbehaves? | Blocked paths, planted instructions, failures and interruptions are tested offline; no agent can write files |
+| How is the code checked? | About 2,000 offline tests, Ruff, mypy and a dependency audit, on every pull request |
+| How good are the answers? | Not measured yet. A review of one answer found correct facts and [five gaps](docs/architecture.md#live-validation), which start the planned evaluation set |
 
 ## Requirements traceability
 
@@ -89,10 +116,20 @@ architecture document for the design and its current limits.
 
 ## Screenshots
 
-Screenshots are not included yet. To add them, run the dashboard locally (see
-[Getting started](#getting-started)), capture the Overview, Workflow, Run details and
-Artifact viewer pages, commit the images to the repository and reference them in this
-section.
+These are the real dashboard pages with **synthetic demonstration data**. No AI agent produced the runs or
+artifacts shown, and their costs use illustrative prices.
+
+**Overview:** delivery metrics, run activity and status breakdown
+
+![Dashboard overview with simulated metrics, a 14-day run activity chart and a status breakdown](docs/images/overview.png)
+
+**Run details:** one simulated feature request through all seven stages, with rework and approvals
+
+![Details of a simulated run: feature request, summary, seven-stage progress, timeline and human approvals](docs/images/run-details.png)
+
+**Artifact details:** simulated requirements, shown as plain text and linked to their run
+
+![A simulated requirements artifact with user stories, acceptance criteria and links to its run](docs/images/artifact-details.png)
 
 ## Architecture
 
@@ -104,7 +141,9 @@ flowchart LR
     web -->|"read-only connection"| repo
     repo --> db[("SQLite")]
     seed["Synthetic data generator"] -->|"at startup"| repo
-    agents["Orchestrator and agents<br/>(planned)"] -.->|"live runs"| repo
+    agents["Orchestrator and more agents<br/>(planned)"] -.->|"live runs"| repo
+    cli["Requirements agent<br/>(command line)"] -->|"read-only tools"| sample["Temporary copy of<br/>the sample project"]
+    cli --> result["requirements.json<br/>(local file)"]
 ```
 
 - **Domain** (`agentic_sdlc.domain`): immutable Pydantic models shared by every layer. Each
@@ -283,15 +322,18 @@ each third-party action to a full commit SHA.
 ## Deployment
 
 > **Status: deployed.** The public demo is live at
-> <https://agentic-sdlc-platform-abjd.onrender.com/> (first deployed 2026-12-17).
+> <https://agentic-sdlc.arekuti.com/>. The original address,
+> <https://agentic-sdlc-platform-abjd.onrender.com/> (first deployed 2026-12-17), stays available
+> as a fallback.
 
 **What the demo is:** the same read-only dashboard you get locally, showing deterministic
 synthetic data for the fictional Acme Bookstore. It needs no sign-in and no API key, accepts
 only read requests, and stores nothing between restarts. No AI agents run behind it: every
 run, agent event, artifact and cost is simulated, and every page says so.
 
-The demo runs on a **Render Free web service**, described by
-[`render.yaml`](render.yaml) ([ADR-0007](docs/adr/0007-render-free-web-service-deployment.md)):
+The demo runs on a **paid Render web service** ($7 per month), described by
+[`render.yaml`](render.yaml) ([ADR-0007](docs/adr/0007-render-free-web-service-deployment.md),
+[ADR-0010](docs/adr/0010-paid-instance-and-custom-domain.md)):
 
 ```mermaid
 flowchart LR
@@ -303,7 +345,7 @@ flowchart LR
 
 | Setting | Value |
 |---|---|
-| Runtime and plan | Native Python runtime, Free plan, one instance |
+| Runtime and plan | Native Python runtime, plan `0.5c-512mb` (0.5 CPU, 512 MB), one instance |
 | Python | From `.python-version` (3.12), installed by Render |
 | Build | `uv sync --locked --no-dev` (uv 0.13.15, exactly the locked runtime dependencies) |
 | Start | `.venv/bin/agentic-sdlc-web` (the same entry point as `uv run agentic-sdlc-web`) |
@@ -325,16 +367,17 @@ uses the full development environment. The environment variables:
 | `UV_VERSION` | Not used | `0.13.15` |
 | `FORWARDED_ALLOW_IPS` | Not set (uvicorn trusts only `127.0.0.1`) | `*`, set by Render by default |
 
-**Behaviour on the Free plan:**
+**Behaviour on Render:**
 
 - **Ephemeral storage:** the SQLite database is created at startup and filled with fresh
   synthetic data. Every deploy or restart starts from an empty filesystem and regenerates the
   same data, dated relative to that day. Nothing needs to be preserved.
-- **Cold starts:** Render spins a Free service down after 15 minutes without incoming traffic.
-  The next visit starts it again: that first request can take about a minute, and later
-  requests are fast until the service is idle again. The restart also regenerates the demo
-  data. This is a limit of the free plan, not an error; a paid instance type would remove
-  it.
+- **No cold starts:** only Free services stop when they are idle. Until the upgrade to a paid plan,
+  the first visit after a quiet period could take about a minute.
+- **Demo dates:** the data is dated relative to the last start. The service no longer restarts when
+  idle, so the dates get older until the next deploy or restart. The charts stay complete.
+- **Plan changes belong in `render.yaml`:** when that file changes on `main`, Render applies it and
+  overwrites conflicting changes made in its dashboard.
 - **HTTPS:** Render terminates TLS and redirects HTTP to HTTPS (`301`). The application adds
   `Strict-Transport-Security: max-age=31536000` to responses it serves over HTTPS; this was
   verified on the live service after the first deployment.
@@ -343,9 +386,10 @@ uses the full development environment. The environment variables:
 
 1. Fork or push this repository to GitHub.
 2. In the Render Dashboard, choose **New > Blueprint** and connect the repository.
-3. Render reads `render.yaml` and proposes one Free web service. No values need to be
-   entered; apply it.
-4. When the deploy finishes and the health check passes, open the service's
+3. In your copy of `render.yaml`, remove the `domains` entry, which belongs to this project's own
+   service. Set `plan: free` if you don't want a paid service.
+4. Render reads `render.yaml` and proposes one web service. No values need to be entered; apply it.
+5. When the deploy finishes and the health check passes, open the service's
    `onrender.com` URL.
 
 **Migrating a service created from an earlier Blueprint:** an earlier version of
@@ -405,12 +449,12 @@ prompt-injection tests, human approval gates and cost tracking) are described in
 
 | Area | Status |
 |---|---|
-| Project foundation: tooling, package layout, ADRs, CLI `check`, settings | In progress (remaining items delivered in Stage 2) |
+| Project foundation: tooling, package layout, ADRs, CLI `check`, settings | Implemented |
 | Demo dashboard (Stage 1B): overview, runs, run details, agents, workflow, artifacts, about | Implemented |
 | Documentation: README, architecture, ADRs | Implemented |
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
-| Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
-| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; the plain-text version also succeeded twice with the real API) |
+| Public deployment (Render) | Deployed: <https://agentic-sdlc.arekuti.com/> (synthetic data only) |
+| First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | Implemented (tested offline and live; its plain-text agent was extended in Stage 3) |
 | Tools and structured outputs (Stage 3): [workspace](docs/architecture.md#workspace-stage-3), read-only [tools](docs/architecture.md#tools-stage-3), [bounded runs](docs/architecture.md#bounded-agent-runs-stage-3) and a requirements agent that uses them | Implemented (tested offline and in CI on Linux; validated live on 2026-12-24) |
 | Live agents: orchestration, specialized agents, review and testing, approval gates, observability and cost tracking | Planned (roadmap Stages 4–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |

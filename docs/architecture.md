@@ -59,11 +59,11 @@ models are shared by every layer.
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
-| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
-| Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`, Stage 3) may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. `SDLCBaseAgent` (`base.py`) sends one logical LLM request; no production agent uses it now. Also the agent models (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
+| LLM (Stage 2) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
+| Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`, Stage 3) may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. `SDLCBaseAgent` (`base.py`) sends one logical LLM request; no production agent uses it now. Also the agent models (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
 | Workspace (Stage 3) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used by the tools and the CLI. See [Workspace](#workspace-stage-3). |
 | Tools (Stage 3) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). The CLI gives `RequirementsAgent` the first two. No agent gets `write_file`. See [Tools](#tools-stage-3). |
-| CLI (Stage 2, in progress; Stage 3) | `agentic_sdlc.cli`, `run_settings`, `run_log` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads all settings (`run_settings.py` for the limits of a run), creates `AnthropicClient` and a workspace, runs `RequirementsAgent` with read-only tools, saves and prints the result, and writes JSON log lines (`run_log.py`). See [CLI](#cli-stage-2). |
+| CLI (Stages 2 and 3) | `agentic_sdlc.cli`, `run_settings`, `run_log` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads all settings (`run_settings.py` for the limits of a run), creates `AnthropicClient` and a workspace, runs `RequirementsAgent` with read-only tools, saves and prints the result, and writes JSON log lines (`run_log.py`). See [CLI](#cli-stage-2). |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
 results and domain models; they never query the database. The LLM package imports only the
@@ -1504,7 +1504,7 @@ succeeded, with the default limits:
 | Model requests, tool calls, corrections | 4, 7, 0 |
 | Tokens | 19,528 input and 3,404 output, 23% of the estimated-token limit |
 | Time | 18.8 seconds |
-| Cost at that day's list prices | About $0.004 |
+| Estimated cost of this one run | About $0.004, calculated from that day's list prices, not from a bill |
 | Afterwards | The project copy was deleted, and the result was kept |
 
 The AI coding assistant compared the answer with the project's files, and the project owner
@@ -1576,9 +1576,10 @@ prompt-injection tests, cost tracking) are described in the [roadmap](roadmap.md
 
 ## Deployment
 
-The public demo runs on a Render Free web service at
-<https://agentic-sdlc-platform-abjd.onrender.com/>, first deployed on 2026-12-17
-([ADR-0007](adr/0007-render-free-web-service-deployment.md), [`render.yaml`](../render.yaml)).
+The public demo runs on a paid Render web service at <https://agentic-sdlc.arekuti.com/>. The original
+address, <https://agentic-sdlc-platform-abjd.onrender.com/>, stays available as a fallback. It was first
+deployed on 2026-12-17 ([ADR-0007](adr/0007-render-free-web-service-deployment.md),
+[ADR-0010](adr/0010-paid-instance-and-custom-domain.md), [`render.yaml`](../render.yaml)).
 It serves the same read-only dashboard and synthetic data as a local run; no agents run
 there.
 
@@ -1634,9 +1635,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
   need SQL aggregates and additional indexes.
 - The agent that produced an artifact is inferred from the stage execution, because
   artifacts do not store it.
-- The public demo runs on Render's Free plan: it spins down after 15 minutes without
-  traffic, the first request after that can take about a minute, and every restart
-  regenerates the demo data.
+- The public demo's data is dated relative to the last start of the service. Without a deploy or
+  restart, the dates get older. Every restart regenerates the data.
 
 ## Future evolution
 

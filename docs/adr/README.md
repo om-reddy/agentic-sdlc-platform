@@ -12,9 +12,10 @@ are accepted; a later decision that changes one supersedes it with a new record.
 | [0004](0004-read-only-dashboard-security.md) | Read-only public dashboard and its security posture | Accepted |
 | [0005](0005-deterministic-synthetic-data.md) | Deterministic synthetic demo data | Accepted |
 | [0006](0006-dashboard-first-sequence.md) | Dashboard-first implementation sequence | Accepted |
-| [0007](0007-render-free-web-service-deployment.md) | Public demo on a Render Free web service | Accepted |
+| [0007](0007-render-free-web-service-deployment.md) | Public demo on a Render Free web service | Accepted; plan changed by [0010](0010-paid-instance-and-custom-domain.md) |
 | [0008](0008-llm-client-without-agent-framework.md) | Provider-neutral LLM client on the Anthropic SDK, without an agent framework | Accepted |
 | [0009](0009-tool-use-loop-and-workspace-sandbox.md) | Tool-use loop, structured output and workspace sandbox | Accepted |
+| [0010](0010-paid-instance-and-custom-domain.md) | Paid Render instance and a custom domain for the public demo | Accepted |
 
 Decisions planned in [the roadmap](../roadmap.md), such as the observability design, will
 receive the next free numbers when they are made.

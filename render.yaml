@@ -1,4 +1,4 @@
-# Render Blueprint: the public, read-only demo dashboard on a Free web service.
+# Render Blueprint: the public, read-only demo dashboard on a paid web service (ADR-0010).
 # Reference: https://render.com/docs/blueprint-spec
 #
 # No secrets, database service or persistent disk: at every start the application creates its
@@ -7,7 +7,12 @@ services:
   - type: web
     name: agentic-sdlc-platform
     runtime: python  # Render's native Python runtime; the version comes from .python-version
-    plan: free
+    # The smallest paid plan ($7 per month); unlike `free`, it doesn't stop when idle. When this file
+    # changes on main, Render overwrites the dashboard's settings, so change the plan here.
+    plan: 0.5c-512mb
+    # The service also stays reachable at its onrender.com address. Remove this entry in a fork.
+    domains:
+      - agentic-sdlc.arekuti.com
     # Deploy a new commit on main only after its GitHub checks (CI) have passed.
     autoDeployTrigger: checksPass
     # uv is available because uv.lock is in the repository root. --locked installs exactly
