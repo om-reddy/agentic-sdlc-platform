@@ -411,7 +411,7 @@ prompt-injection tests, human approval gates and cost tracking) are described in
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
 | First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; the plain-text version also succeeded twice with the real API) |
-| Tools and structured outputs (Stage 3): [workspace](docs/architecture.md#workspace-stage-3), read-only [tools](docs/architecture.md#tools-stage-3), [bounded runs](docs/architecture.md#bounded-agent-runs-stage-3) and a requirements agent that uses them | **Implementation and live validation complete** (2026-12-24); Linux CI and pull request merge pending |
+| Tools and structured outputs (Stage 3): [workspace](docs/architecture.md#workspace-stage-3), read-only [tools](docs/architecture.md#tools-stage-3), [bounded runs](docs/architecture.md#bounded-agent-runs-stage-3) and a requirements agent that uses them | Implemented (tested offline and in CI on Linux; validated live on 2026-12-24) |
 | Live agents: orchestration, specialized agents, review and testing, approval gates, observability and cost tracking | Planned (roadmap Stages 4–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 

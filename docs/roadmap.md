@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | **Implementation and live validation complete (2026-12-24); Linux CI and pull request merge pending.** Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline. The stage is done when CI has passed and the pull request is merged |
+| 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -64,7 +64,7 @@ stage. The design is in
 
 | Stage | What it adds to traceability | Status |
 |---|---|---|
-| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | 🟨 Implemented and validated live; Linux CI and merge pending |
+| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | ✅ Done |
 | 4 | Requirements stored as a run artifact, with an identity and version that later artifacts can refer to | ⬜ Not started |
 | 5 | Design decisions, tasks and code changes that record the stories they address | ⬜ Not started |
 | 6 | Tests linked to acceptance criteria, review findings linked to stories, and coverage gaps reported | ⬜ Not started |
@@ -231,7 +231,7 @@ passing CI for Steps 5 to 7.
 - **Step 5, done:** items 2 and 5, and the content correction of item 4: `BoundedAgent` runs tools within fixed limits and returns validated output. See [Bounded agent runs](architecture.md#bounded-agent-runs-stage-3).
 - **Step 6, done:** the rest of item 4, and all items connected: `RequirementsAgent` inspects the project with `list_files` and `read_file` only, uses the prompt `requirements-v2`, and returns validated requirements, which `ask` saves and prints. Limits come from environment variables, and a JSON log records each request and tool call. End-to-end tests run the whole command offline, including blocked paths, planted instructions, failures and interruptions. See [RequirementsAgent](architecture.md#requirementsagent), [Context retrieval and grounding](architecture.md#context-retrieval-and-grounding-stage-3) and [CLI](architecture.md#cli-stage-2).
 - **Live validation, done (2026-12-24):** the updated opt-in test, which runs the real command once and checks tool use, conversation replay, structure, saving and grounding, passed on its first run. One ordinary `ask` with the wishlist idea also succeeded. Its review found good grounding and open questions, but also five gaps, which are the first scenarios for the evaluation set in Stage 6. See [Live validation](architecture.md#live-validation).
-- **Pending:** CI on Linux for Steps 4A to 6, and merging the pull request.
+- **CI and merge, done (2026-12-24):** CI on Linux passed for all steps: 1,994 tests passed and 1 was skipped (the opt-in live test), Ruff and mypy passed, and the audit found no known vulnerabilities in 36 packages. Merged to `main` in [pull request 16](https://github.com/om-reddy/agentic-sdlc-platform/pull/16) as `de54c3e`.
 
 ---
 
