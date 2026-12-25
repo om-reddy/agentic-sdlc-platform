@@ -1,15 +1,21 @@
-"""The read-only view of one run's project copy: all that agent tools will ever receive."""
+"""Access to one run's project copy: a read-only view, and a separate writer.
+
+``ProjectFiles`` can only list and read, and is all that agents' tools receive. ``ProjectWriter``
+adds writing. The package doesn't export it, and no agent may use it before a further ADR.
+"""
 
 import errno
 import os
+import secrets
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from pydantic import BaseModel, ConfigDict
 
 from agentic_sdlc.workspace.descriptors import (
     IrregularFileError,
+    create_file,
     open_folder,
     open_regular_file,
     status_of,
@@ -149,6 +155,106 @@ class ProjectFiles:
         finally:
             for fd, _ in pending:
                 os.close(fd)
+
+
+class ProjectWriter:
+    """Creates and replaces text files in one project copy, until the run ends.
+
+    Each write replaces a file in one step: the content goes to a temporary file in the same
+    folder, which is then renamed. Until the rename, the original file is untouched.
+    """
+
+    def __init__(self, files: ProjectFiles) -> None:
+        """Wrap a view. The view itself stays read-only, and still decides when access ends."""
+        self._files = files
+        self._settings = files._settings
+
+    def write_text(self, path: str, text: str) -> int:
+        """Create or replace one UTF-8 text file in an existing folder. Returns its size in bytes.
+
+        The content must be readable again with ``ProjectFiles.read_text``, so the same size limit
+        applies. Afterwards, the project must still be within the limits that applied to its copy.
+
+        The content isn't flushed to disk, because the project copy is deleted when the run ends.
+
+        Raises:
+            ProjectFileError: the path or content is refused, or the write failed.
+            WorkspaceClosedError: the run has ended.
+        """
+        parts = split_path(path)
+        if not parts:
+            raise ProjectFileError(FileErrorReason.NOT_REGULAR_FILE)
+        name = parts[-1]
+        with self._files._open_folder(parts[:-1]) as folder_fd, _safe_errors():
+            # The path is judged before the content, so that a blocked path is always counted.
+            replaced = _replaceable_size(name, folder_fd)
+            content = _encode(text, self._settings.max_read_bytes)
+            self._check_quotas(replaced, len(content))
+            temporary = f".{secrets.token_hex(8)}.tmp"  # hidden, so no tool can see or name it
+            fd = create_file(temporary, folder_fd)
+            try:
+                with os.fdopen(fd, "wb") as file:
+                    file.write(content)
+                # If the name became a link since the check, the rename replaces the link itself.
+                os.rename(temporary, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            finally:
+                # Best effort. After the rename there is nothing to remove, and a failure here
+                # must not hide the error that caused it.
+                with suppress(OSError):
+                    os.unlink(temporary, dir_fd=folder_fd)
+        return len(content)
+
+    def _check_quotas(self, replaced: int | None, new_size: int) -> None:
+        """Refuse a write that would leave the project with too many entries or bytes."""
+        with self._files._open_folder(()) as root_fd, _safe_errors():
+            entries, size = _measure(root_fd)
+        entries += replaced is None  # True counts as 1: a new file adds an entry
+        size += new_size - (replaced or 0)
+        if entries > self._settings.max_project_entries or size > self._settings.max_project_bytes:
+            raise ProjectFileError(FileErrorReason.PROJECT_LIMIT)
+
+
+def _replaceable_size(name: str, folder_fd: int) -> int | None:
+    """The size of the file that a write would replace, or None if there is none.
+
+    Raises:
+        ProjectFileError: the name belongs to something that must not be replaced.
+    """
+    try:
+        status = status_of(name, folder_fd)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(status.st_mode):
+        raise ProjectFileError(FileErrorReason.PATH_SYMLINK)
+    if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+        raise ProjectFileError(FileErrorReason.NOT_REGULAR_FILE)
+    return status.st_size
+
+
+def _measure(root_fd: int) -> tuple[int, int]:
+    """Count every entry below a folder, and the bytes in its files. Links are not followed."""
+
+    def stop(error: OSError) -> None:  # by default, os.fwalk skips folders that it can't read
+        raise error
+
+    entries = size = 0
+    for _, folders, names, folder_fd in os.fwalk(".", onerror=stop, dir_fd=root_fd):
+        entries += len(folders) + len(names)
+        size += sum(status_of(name, folder_fd).st_size for name in names)
+    return entries, size
+
+
+def _encode(text: str, limit: int) -> bytes:
+    """Turn text into bytes that ``read_text`` will accept again."""
+    try:
+        content = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ProjectFileError(FileErrorReason.NOT_TEXT) from None
+    if b"\0" in content:
+        raise ProjectFileError(FileErrorReason.NOT_TEXT)
+    if len(content) > limit:
+        raise ProjectFileError(FileErrorReason.FILE_TOO_LARGE)
+    return content
 
 
 def _decode(content: bytes) -> str:

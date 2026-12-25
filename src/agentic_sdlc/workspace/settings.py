@@ -13,13 +13,15 @@ class WorkspaceSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     max_project_entries: int = Field(default=500, ge=1, le=10_000)
-    """Files and folders found while copying, including those that are skipped."""
+    """Files and folders found while copying, including those that are skipped.
+
+    A write must also leave at most this many entries in the project."""
 
     max_project_bytes: int = Field(default=5 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
-    """Total content copied into one run."""
+    """Total content copied into one run. A write must also leave at most this many bytes."""
 
     max_read_bytes: int = Field(default=24 * 1024, ge=1, le=1024 * 1024)
-    """Largest file that can be read. A larger file is refused, never cut short."""
+    """Largest file that can be read or written. A larger one is refused, never cut short."""
 
     max_listed_files: int = Field(default=200, ge=1, le=10_000)
     """Files returned by one listing."""

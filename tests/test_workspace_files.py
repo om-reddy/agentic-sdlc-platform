@@ -1,9 +1,10 @@
-"""Security and limit tests for ``ProjectFiles``, the read-only view that tools will receive."""
+"""Security and limit tests for ``ProjectFiles``, the read-only view, and ``ProjectWriter``."""
 
 import os
 import stat
 import traceback
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,8 @@ from agentic_sdlc.workspace import (
     WorkspaceManager,
     WorkspaceSettings,
 )
-from workspace_helpers import FILES, make_project, open_descriptors
+from agentic_sdlc.workspace.files import ProjectWriter
+from workspace_helpers import FILES, make_project, open_descriptors, permissions
 
 MARKER = "SECRET-MARKER-7f3a"
 
@@ -351,4 +353,220 @@ class TestSafeErrors:
             pytest.skip("the administrator can read every file")
         (copy / "README.md").chmod(stat.S_IWUSR)
         reason = reason_for(lambda: run.files.read_text("README.md"))
+        assert reason is FileErrorReason.IO_ERROR
+
+
+def raising(error: BaseException) -> Callable[..., Any]:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    return broken
+
+
+def temporary_files(folder: Path) -> list[Path]:
+    return list(folder.rglob(".*"))
+
+
+class TestWriting:
+    @pytest.fixture
+    def writer(self, run: RunWorkspace) -> ProjectWriter:
+        return ProjectWriter(run.files)
+
+    def test_creates_and_replaces_private_files(
+        self, writer: ProjectWriter, run: RunWorkspace, copy: Path
+    ) -> None:
+        for path, text in (("docs/new.md", "Café\r\n"), ("README.md", "")):
+            assert writer.write_text(path, text) == len(text.encode())
+            assert run.files.read_text(path) == text
+            assert permissions(copy / path) == 0o600
+        assert temporary_files(copy) == []
+
+    def test_the_source_project_is_never_changed(
+        self, writer: ProjectWriter, tmp_path: Path
+    ) -> None:
+        writer.write_text("README.md", "changed")
+        source = tmp_path / "examples" / "acme-bookstore" / "README.md"
+        assert source.read_text() == FILES["README.md"]
+
+    def test_the_size_limit_counts_bytes_and_is_the_reading_limit(
+        self, writer: ProjectWriter, run: RunWorkspace
+    ) -> None:
+        writer.write_text("a.md", "é" * 50)
+        assert run.files.read_text("a.md") == "é" * 50
+        reason = reason_for(lambda: writer.write_text("a.md", "é" * 50 + "x"))
+        assert reason is FileErrorReason.FILE_TOO_LARGE
+        assert run.files.read_text("a.md") == "é" * 50
+
+    @pytest.mark.parametrize("text", ["a\0b", "\ud800"])
+    def test_content_that_could_not_be_read_back_is_refused(
+        self, writer: ProjectWriter, run: RunWorkspace, text: str
+    ) -> None:
+        reason = reason_for(lambda: writer.write_text("README.md", text))
+        assert reason is FileErrorReason.NOT_TEXT
+        assert run.files.read_text("README.md") == FILES["README.md"]
+
+    @pytest.mark.parametrize(
+        ("path", "reason"),
+        [
+            (".", FileErrorReason.NOT_REGULAR_FILE),
+            ("docs", FileErrorReason.NOT_REGULAR_FILE),
+            ("pipe", FileErrorReason.NOT_REGULAR_FILE),
+            ("hard.txt", FileErrorReason.NOT_REGULAR_FILE),
+            ("missing/a.md", FileErrorReason.NOT_FOUND),
+            ("README.md/a.md", FileErrorReason.NOT_FOUND),
+            ("link.txt", FileErrorReason.PATH_SYMLINK),
+            ("broken-link", FileErrorReason.PATH_SYMLINK),
+            ("linked/secret.txt", FileErrorReason.PATH_SYMLINK),
+            ("../x.md", FileErrorReason.PATH_OUTSIDE_PROJECT),
+            (".env", FileErrorReason.PATH_HIDDEN),
+        ],
+    )
+    def test_targets_that_must_not_be_replaced(
+        self, writer: ProjectWriter, copy: Path, outside: Path, path: str, reason: FileErrorReason
+    ) -> None:
+        os.mkfifo(copy / "pipe")
+        os.link(outside / "secret.txt", copy / "hard.txt")
+        (copy / "link.txt").symlink_to(outside / "secret.txt")
+        (copy / "broken-link").symlink_to(outside / "missing.txt")
+        (copy / "linked").symlink_to(outside)
+        before = sorted(copy.rglob("*"))
+        assert reason_for(lambda: writer.write_text(path, "changed")) is reason
+        assert sorted(copy.rglob("*")) == before
+        assert (outside / "secret.txt").read_text() == MARKER
+        assert not (outside / "missing.txt").exists()
+
+    def test_a_link_swapped_in_after_the_check_is_replaced_not_followed(
+        self,
+        writer: ProjectWriter,
+        copy: Path,
+        outside: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        real_rename = os.rename
+
+        def swap_then_rename(*args: Any, **kwargs: Any) -> None:
+            (copy / "README.md").unlink()
+            (copy / "README.md").symlink_to(outside / "secret.txt")
+            real_rename(*args, **kwargs)
+
+        monkeypatch.setattr(os, "rename", swap_then_rename)
+        writer.write_text("README.md", "changed")
+        assert not (copy / "README.md").is_symlink()
+        assert (copy / "README.md").read_text() == "changed"
+        assert (outside / "secret.txt").read_text() == MARKER
+
+    @pytest.mark.parametrize("operation", ["fdopen", "rename"])
+    def test_a_failure_before_the_rename_keeps_the_original(
+        self,
+        writer: ProjectWriter,
+        run: RunWorkspace,
+        copy: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        operation: str,
+    ) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, operation, raising(OSError(28, MARKER, MARKER)))
+            reason = reason_for(lambda: writer.write_text("README.md", "changed"))
+        assert reason is FileErrorReason.IO_ERROR
+        assert run.files.read_text("README.md") == FILES["README.md"]
+        assert temporary_files(copy) == []
+
+    def test_an_interruption_keeps_the_original_and_leaves_no_temporary_file(
+        self, writer: ProjectWriter, copy: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(os, "rename", raising(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            writer.write_text("README.md", "changed")
+        assert (copy / "README.md").read_text() == FILES["README.md"]
+        assert temporary_files(copy) == []
+
+    def test_a_failed_cleanup_does_not_hide_the_first_error(
+        self,
+        writer: ProjectWriter,
+        run: RunWorkspace,
+        copy: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "rename", raising(RuntimeError("first")))
+            patch.setattr(os, "unlink", raising(OSError("second")))
+            with pytest.raises(RuntimeError, match="first"):
+                writer.write_text("README.md", "changed")
+        # The leftover stays invisible to the tools, and is deleted with the project copy.
+        (leftover,) = temporary_files(copy)
+        assert leftover.name not in str(run.files.list_files())
+        assert run.files.read_text("README.md") == FILES["README.md"]
+
+    def test_a_failed_cleanup_does_not_turn_a_success_into_an_error(
+        self, writer: ProjectWriter, run: RunWorkspace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "unlink", raising(PermissionError()))
+            writer.write_text("README.md", "changed")
+        assert run.files.read_text("README.md") == "changed"
+
+    def test_stops_when_the_run_ends_and_leaves_no_descriptor_open(self, tmp_path: Path) -> None:
+        make_project(tmp_path)
+        before = open_descriptors()
+        with WorkspaceManager(tmp_path).create_run() as run:
+            writer = ProjectWriter(run.files)
+            during = open_descriptors()
+            writer.write_text("a.md", "text")
+            reason_for(lambda: writer.write_text("missing/a.md", "text"))
+            assert open_descriptors() == during
+        with pytest.raises(WorkspaceClosedError):
+            writer.write_text("a.md", "text")
+        assert open_descriptors() == before
+
+
+class TestWriteQuotas:
+    """A write is checked against the whole project, with the limits that applied to its copy."""
+
+    ENTRIES = 7  # the helper's three files and their three folders, plus one free place
+    BYTES = sum(len(text.encode()) for text in FILES.values())
+
+    @pytest.fixture
+    def make_writer(self, tmp_path: Path) -> Iterator[Callable[..., ProjectWriter]]:
+        make_project(tmp_path)
+        with ExitStack() as runs:  # ends every run that a test starts
+
+            def make(**limits: int) -> ProjectWriter:
+                manager = WorkspaceManager(tmp_path, WorkspaceSettings(**limits))
+                return ProjectWriter(runs.enter_context(manager.create_run()).files)
+
+            yield make
+
+    def test_the_entry_limit_is_exact_and_replacing_adds_no_entry(
+        self, make_writer: Callable[..., ProjectWriter]
+    ) -> None:
+        writer = make_writer(max_project_entries=self.ENTRIES)
+        writer.write_text("one.md", "1")
+        for _ in range(5):
+            writer.write_text("one.md", "again")
+        reason = reason_for(lambda: writer.write_text("two.md", "2"))
+        assert reason is FileErrorReason.PROJECT_LIMIT
+
+    def test_the_byte_limit_is_exact_and_counts_the_difference(
+        self, make_writer: Callable[..., ProjectWriter]
+    ) -> None:
+        writer = make_writer(max_project_bytes=self.BYTES + 10)
+        writer.write_text("a.md", "x" * 10)
+        for _ in range(5):
+            writer.write_text("a.md", "y" * 10)
+        reason = reason_for(lambda: writer.write_text("a.md", "z" * 11))
+        assert reason is FileErrorReason.PROJECT_LIMIT
+        assert writer._files.read_text("a.md") == "y" * 10
+        writer.write_text("a.md", "")  # shrinking a file frees its bytes
+        writer.write_text("docs/b.md", "x" * 10)
+
+    def test_a_folder_that_cannot_be_measured_refuses_the_write(
+        self, make_writer: Callable[..., ProjectWriter], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unreadable(top: str, *, onerror: Callable[[OSError], None], dir_fd: int) -> Any:
+            onerror(PermissionError(13, MARKER, MARKER))
+            return iter(())
+
+        writer = make_writer()
+        monkeypatch.setattr(os, "fwalk", unreadable)
+        reason = reason_for(lambda: writer.write_text("a.md", "text"))
         assert reason is FileErrorReason.IO_ERROR

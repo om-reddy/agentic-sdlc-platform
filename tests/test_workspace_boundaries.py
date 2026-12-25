@@ -1,7 +1,7 @@
 """Import-boundary tests: the workspace package stands alone (ADR-0009, section 1).
 
-``agentic_sdlc.workspace`` may import only the Python standard library, Pydantic and itself. No
-other package uses it yet. The steps that add tools and connect the CLI will extend
+``agentic_sdlc.workspace`` may import only the Python standard library, Pydantic and itself. Only
+the tools package uses it so far. The step that connects the CLI will extend
 ``ALLOWED_USERS`` deliberately.
 """
 
@@ -19,7 +19,7 @@ WORKSPACE_MODULES = sorted(WORKSPACE_DIR.glob("*.py"))
 SOURCE_DIR = WORKSPACE_DIR.parent
 PACKAGE = "agentic_sdlc.workspace"
 ALLOWED_THIRD_PARTY = {"pydantic"}
-ALLOWED_USERS: set[str] = set()
+ALLOWED_USERS = {"tools"}
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -66,7 +66,7 @@ def test_modules_import_only_the_standard_library_pydantic_and_workspace(path: P
     assert sorted(name for name in imported_modules(path) if not is_allowed(name)) == []
 
 
-def test_no_other_package_uses_the_workspace_yet() -> None:
+def test_only_the_tools_package_uses_the_workspace() -> None:
     users = {
         path.relative_to(SOURCE_DIR).parts[0]
         for path in SOURCE_DIR.rglob("*.py")

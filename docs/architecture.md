@@ -61,7 +61,8 @@ models are shared by every layer.
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result with one logical LLM request: the `SDLCBaseAgent` base class (`base.py`), the agent models `ModelOptions` and `AgentResult` (`models.py`), `AgentInputError` (`errors.py`) and the first agent, `RequirementsAgent` (`requirements.py`). See [Agents](#agents-stage-2). |
-| Workspace (Stage 3, in progress) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Not used by an agent, a tool or the CLI yet. See [Workspace](#workspace-stage-3). |
+| Workspace (Stage 3, in progress) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used only by the tools. See [Workspace](#workspace-stage-3). |
+| Tools (Stage 3, in progress) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). Not used by an agent or the CLI yet. See [Tools](#tools-stage-3). |
 | CLI (Stage 2, in progress) | `agentic_sdlc.cli` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads the settings, creates `AnthropicClient`, passes it to `RequirementsAgent`, prints the result and writes one JSON log record per `ask`. See [CLI](#cli-stage-2). |
 
 Dependencies point inwards: web → services → storage → domain. Templates receive service
@@ -744,8 +745,8 @@ sample project, [`examples/acme-bookstore/`](../examples/acme-bookstore/README.m
 place to save its result. It implements the workspace part of
 [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md), section 6.
 
-**Implemented:** the package and its offline tests. **Planned:** the file tools, the agent loop, the
-CLI connection, settings from environment variables, and logging. Nothing uses the package yet.
+**Implemented:** the package and its offline tests. **Planned:** the agent loop, the CLI connection,
+settings from environment variables, and logging. Only the [tools](#tools-stage-3) use the package.
 
 ### Lifecycle
 
@@ -783,14 +784,14 @@ with WorkspaceManager(locate_project_root()).create_run() as run:
 |---|---|
 | `manager.py` | Run lifecycle, saving, retention cleanup |
 | `copying.py` | Copying the sample project within limits |
-| `files.py` | `ProjectFiles`, the read-only view |
+| `files.py` | `ProjectFiles`, the read-only view, and `ProjectWriter`, which no agent may use |
 | `paths.py` | Rules for path text |
 | `descriptors.py` | Opening files and folders without following links; platform check |
 | `settings.py`, `errors.py` | Limits; errors with fixed messages |
 
 ### Least privilege
 
-Tools will receive only `run.files`. This follows the **Interface Segregation Principle**: a caller
+Agents' tools receive only `run.files`. This follows the **Interface Segregation Principle**: a caller
 depends only on the operations it needs. `ProjectFiles` can list and read. It has no write method and
 doesn't reveal where the copy is.
 
@@ -841,9 +842,55 @@ attempts and total tool content.
 |---|---|---|
 | `max_project_entries` | 500 | To files, folders and skipped names, while they are being found |
 | `max_project_bytes` | 5 MiB | To bytes actually copied |
-| `max_read_bytes` | 24 KiB | To one file; a larger file is refused, not cut short |
+| `max_read_bytes` | 24 KiB | To one file read or written; a larger file is refused, not cut short |
 | `max_listed_files` | 200 | To one listing, which reports that it was cut short |
 | `retention_days` | 30 | Minimum 1 |
+
+The project limits apply twice: while copying, and again to the whole project before each write. See
+[Writing](#writing-not-granted-to-any-agent).
+
+### Writing (not granted to any agent)
+
+`ProjectWriter` creates or replaces one text file in an existing folder. It is built and tested, but
+**no production code creates one**, and a test enforces that. The package doesn't export it.
+`ProjectFiles` is unchanged and still can't write.
+
+Each write takes these steps, in this order:
+
+1. Check the path text, then open each folder without following links, exactly as for reading.
+2. Refuse to replace a symlink, a hard link, a folder or a special file.
+3. Refuse content that couldn't be read back: over 24 KiB, null bytes or invalid Unicode.
+4. Check the project limits.
+5. Write a new, hidden temporary file in the same folder, then rename it over the target.
+
+| Failure | Outcome |
+|---|---|
+| Before the rename | The original file is unchanged. The temporary file is removed on a best-effort basis |
+| The temporary file can't be removed | The first error is still the one reported. Tools can't see the leftover, and it is deleted with the project copy |
+| A symlink replaces the target between step 2 and the rename | The rename replaces **the link itself**. The file it points to is never opened or changed |
+
+That last case is a **residual race**. The write succeeds and the other program's link is lost, but
+nothing outside the project changes.
+
+**Limits on repeated writes.** Before each write, the whole project is measured. The write is refused
+with `project_limit` if it would leave more than 500 entries or 5 MiB. Replacing a file adds no entry
+and counts only the difference in size.
+
+- **Covered:** the size of the project at any moment, however many writes there are.
+- **Not covered:** the total written over time. Replacing one file many times stays within the limits.
+  The planned limit of 20 tool calls per run bounds this to about 480 KiB.
+- An entry skipped while copying counted then, but isn't in the copy, so it doesn't count again.
+
+**Before an agent may write,** a further ADR must decide at least:
+
+- a limit on the total written per run;
+- how to handle another program changing the project at the same time;
+- letter case: writing `readme.md` replaces `README.md` on a typical Mac, but creates a second file on
+  Linux;
+- human approval of changes.
+
+The content isn't flushed to disk. The project copy is deleted when the run ends, so surviving a
+power loss has no value.
 
 ### Saving the result
 
@@ -896,6 +943,7 @@ Approved as stricter additions. ADR-0009 itself is unchanged.
 | Hard links | Not mentioned | Refused | They can expose a file from outside |
 | Hidden names and `__pycache__` | Not mentioned for copying | Skipped | Secrets are never copied, and a stray `.DS_Store` doesn't break a run |
 | Size of the project | 500 files | 500 files, folders and skipped names | Empty folders can't bypass the limit |
+| Reason codes | A fixed list | Adds `project_limit`, for writes only | No listed code describes a full project |
 
 Write access still needs its own ADR, as ADR-0009 requires.
 
@@ -910,6 +958,73 @@ before generated code is run.
 - macOS and Linux only. The required operations are checked first, and any other system is refused
   before anything is created.
 - **Validation:** the tests pass on macOS and, in CI, on Ubuntu Linux.
+
+## Tools (Stage 3)
+
+The `agentic_sdlc.tools` package defines what an agent can be allowed to do, and checks every call. It
+implements the tool parts of [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
+
+**Implemented:** the package and its offline tests. **Planned:** the loop that runs calls from a model,
+with its limits on calls, blocked paths, total content and time. No agent uses the package yet.
+
+```mermaid
+flowchart LR
+    call["Tool name and arguments<br/>(untrusted)"] --> granted{"In this<br/>ToolSet?"}
+    granted -->|no| expected["Expected error:<br/>reason and fixed message"]
+    granted -->|yes| valid{"Strict JSON that fits<br/>the argument model?"}
+    valid -->|no| expected
+    valid -->|yes| tool["Run the tool"]
+    tool -->|"path refused, file missing..."| expected
+    tool -->|"over 32 KiB"| expected
+    tool -->|"any other exception"| failure["ToolExecutionError:<br/>the run must end"]
+    tool --> success["Result"]
+```
+
+| Tool | Result | Granted to |
+|---|---|---|
+| `list_files` | JSON: paths, sizes and whether the list was cut short | Planned: `RequirementsAgent` |
+| `read_file` | The whole text of one file | Planned: `RequirementsAgent` |
+| `write_file` | The size written | **No agent** |
+
+### How it works
+
+- **Generics.** `Tool[ArgsT]` is a *generic* class: `ArgsT` stands for the tool's own argument model.
+  mypy can then check that the function which runs a tool accepts exactly the arguments the tool
+  describes. A mismatch is found before the program runs.
+- **One source for the schema.** The JSON Schema sent to a model is generated from the Pydantic model
+  that validates the arguments, so the two can't drift apart.
+- **Immutable registration.** A `ToolSet` is fixed when it is created. Its tools can't be reassigned,
+  and changing the list it was built from has no effect. Permissions therefore can't grow during a
+  run. Names must be unique, and there is no global registry.
+- **Capability-based security.** Access comes from holding an object, not from a role that is looked
+  up. `read_only_tools(run.files)` builds exactly `list_files` and `read_file` from a `ProjectFiles`,
+  which can't write. A tool that wasn't granted gives the same answer as one that doesn't exist. As
+  for the workspace, Python can't enforce this against our own code. Tests check that no production
+  code uses the writer.
+- **Deterministic validation.** The same call always gets the same answer. Values are never
+  converted: `"5"` isn't accepted for a number. Malformed JSON, duplicate keys, non-finite numbers
+  and invalid Unicode are refused here, even though the LLM contract refuses them too.
+- **Only the workspace judges paths.** Argument models set no limits on a path. Otherwise a bad path
+  would count as invalid arguments, not as a blocked attempt.
+
+### Errors
+
+| Kind | Examples | What happens |
+|---|---|---|
+| **Expected** | Unknown tool, invalid arguments, missing file, blocked path, result over 32 KiB | A `ToolOutcome` with a reason code and a fixed message. The model sees the message, and the run can continue |
+| **Unexpected** | A bug, or a tool used after its run ended | `ToolExecutionError`. The model sees nothing, and the run must end |
+
+- `is_blocked` marks a refused path. The planned loop ends the run at the third one.
+- The 32 KiB limit counts UTF-8 bytes, not characters. A larger result is replaced, never cut short.
+- Messages never contain arguments, paths or file contents. The original exception stays in
+  `__context__` and may contain them, so it must not be logged.
+
+### Boundaries
+
+`tools` imports only the workspace, Pydantic and a few standard modules. It doesn't import `os` or
+anything that opens files, starts programs or uses the network. It also doesn't import `llm`: the
+planned loop converts each `Tool` to a `ToolDefinition`. Two limits are therefore repeated in both
+packages, and a test keeps them equal.
 
 ## CLI (Stage 2)
 

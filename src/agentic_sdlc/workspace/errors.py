@@ -37,6 +37,7 @@ class FileErrorReason(StrEnum):
     NOT_REGULAR_FILE = "not_regular_file"
     NOT_TEXT = "not_text"
     FILE_TOO_LARGE = "file_too_large"
+    PROJECT_LIMIT = "project_limit"  # writing only; not in ADR-0009's list
     IO_ERROR = "io_error"
 
 
@@ -48,8 +49,9 @@ _MESSAGES = {
     FileErrorReason.NOT_FOUND: "The file or folder was not found.",
     FileErrorReason.NOT_REGULAR_FILE: "The path is not a regular file.",
     FileErrorReason.NOT_TEXT: "The file is not UTF-8 text.",
-    FileErrorReason.FILE_TOO_LARGE: "The file is too large to read.",
-    FileErrorReason.IO_ERROR: "The file or folder could not be read.",
+    FileErrorReason.FILE_TOO_LARGE: "The file is too large.",
+    FileErrorReason.PROJECT_LIMIT: "The project has reached its size limit.",
+    FileErrorReason.IO_ERROR: "The file or folder could not be used.",
 }
 
 _BLOCKED = frozenset(
