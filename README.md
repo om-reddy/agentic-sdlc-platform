@@ -79,7 +79,7 @@ and tested for this requirement?* and *which requirement justifies this change?*
 | Capability | Status |
 |---|---|
 | Validated requirements model: labelled user stories (`US1`), acceptance criteria and assumptions (`A1`), with checked references from criteria to assumptions | **Implemented** |
-| Requirements agent that reads the sample project and returns this model | **Implemented**, tested offline; live validation pending |
+| Requirements agent that reads the sample project and returns this model | **Implemented**, tested offline and validated live once |
 | Stored, versioned requirements that keep their identity across runs | Planned (Stage 4) |
 | Designs, code changes, tests, reviews and approvals linked to stories | Planned (Stages 5 to 7) |
 | Requirements Traceability Matrix in the dashboard | Planned (Stage 9) |
@@ -171,7 +171,8 @@ change anything.
 `ask` sends **several requests to the Anthropic API, which are billed**, within fixed limits. `check` is
 offline.
 
-> **Status:** tested offline. The version with tools hasn't been validated with a real model yet.
+> **Status:** tested offline, and validated once with a real model on 2026-12-24. Results still need a
+> person's review (see [Live validation](docs/architecture.md#live-validation)).
 
 **Credentials** (one of):
 1. **Preferred:** sign in with the Anthropic CLI, `ant auth login`. Installing the `ant` CLI
@@ -410,7 +411,7 @@ prompt-injection tests, human approval gates and cost tracking) are described in
 | Continuous integration: quality checks and dependency audit (GitHub Actions) | Implemented |
 | Public deployment (Render) | Deployed: <https://agentic-sdlc-platform-abjd.onrender.com/> (synthetic data only) |
 | First agent (Stage 2): LLM client, requirements agent, CLI `ask` and `check` | In progress (tested offline; the plain-text version also succeeded twice with the real API) |
-| Tools and structured outputs (Stage 3): [workspace](docs/architecture.md#workspace-stage-3), read-only [tools](docs/architecture.md#tools-stage-3), [bounded runs](docs/architecture.md#bounded-agent-runs-stage-3) and a requirements agent that uses them | **Implementation complete** (tested offline), live validation pending |
+| Tools and structured outputs (Stage 3): [workspace](docs/architecture.md#workspace-stage-3), read-only [tools](docs/architecture.md#tools-stage-3), [bounded runs](docs/architecture.md#bounded-agent-runs-stage-3) and a requirements agent that uses them | **Implementation and live validation complete** (2026-12-24); Linux CI and pull request merge pending |
 | Live agents: orchestration, specialized agents, review and testing, approval gates, observability and cost tracking | Planned (roadmap Stages 4–8) |
 | Dashboard approval actions | Planned (roadmap Stage 9) |
 

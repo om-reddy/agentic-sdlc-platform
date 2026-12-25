@@ -405,8 +405,8 @@ never tighten it, because valid answers would become impossible.*
   in `errors()`. Code must therefore log only an error's message and safe fields, never the raw
   validation error, its details, its context or local variables.
 - **Offline contract tests** prove which request is sent and how each response is handled. They
-  can't prove that the live API accepts the schema or that the model follows it. The opt-in live
-  test in ADR-0009, section 9, will check that once the agent uses schemas.
+  can't prove that the live API accepts the schema or that the model follows it. The opt-in
+  live test checks both (see [Live validation](#live-validation)).
 
 **Tool use and conversations (Stage 3).** The contract can offer tools, carry the model's tool
 calls and their results, and count input tokens. It is implemented and tested offline.
@@ -555,8 +555,8 @@ the SDK.
   such as `true`, skips them too.
 - **Live integration test:** `tests/test_live_requirements_agent.py` holds the only test marked
   `integration`. It runs the real `ask` command in a temporary folder; see
-  [Live validation](#live-validation). **The current version has not been run yet.** An earlier
-  version, for the plain-text agent of Stage 2, passed once.
+  [Live validation](#live-validation). The current version passed on
+  2026-12-24. An earlier version, for the plain-text agent of Stage 2, passed once.
 
 ## Agents (Stage 2)
 
@@ -565,7 +565,8 @@ The `agentic_sdlc.agents` package
 `RequirementsAgent`. The `agentic-sdlc ask` command runs it (see [CLI](#cli-stage-2)); no
 orchestrator or database code calls it. The ordinary tests use `FakeLLMClient` only. The Stage 2
 version, which sent one request and returned plain text, succeeded twice against the real API. The
-current version, with tools and validated output, hasn't been tried with a real model yet.
+current version, with tools and validated output, also succeeded twice, on 2026-12-24 (see
+[Live validation](#live-validation)).
 
 There are two base classes. `SDLCBaseAgent`, described next, sends one request and returns text. It is
 kept and tested for later agents that need nothing more, but no production agent uses it now.
@@ -743,8 +744,9 @@ U+FE0F; non-breaking spaces inside the idea; the bidirectional marks LRM, RLM an
 - **Valid isn't the same as correct.** Validation checks structure, labels and references. It can't tell
   whether a story is right, or whether an assumption is really a documented fact. A person must review the
   result.
-- **Not measured with a real model yet.** Whether a model follows the prompt is unknown until live
-  validation has run, and one run is a check, not a measurement.
+- **Checked, but not measured, with a real model.** Two live runs succeeded, but the reviewed answer didn't
+  follow every rule of the prompt (see [Live validation](#live-validation)). How often a model answers well
+  is unknown.
 - **One project.** It can read only the fictional sample project.
 
 ### Context retrieval and grounding (Stage 3)
@@ -1089,7 +1091,7 @@ packages, and a test keeps them equal.
 limits and content correction of [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
 
 `RequirementsAgent` is its first production agent. The CLI supplies the limits and logs the events. All of
-this is tested offline; it hasn't been tried with a real model yet.
+this is tested offline, and it has worked with a real model (see [Live validation](#live-validation)).
 
 **Bounded autonomy** is the main idea. The model chooses what to look at and in which order. The
 application decides which tools exist, how much a run may use, and whether the answer is acceptable. No
@@ -1257,7 +1259,7 @@ Approved in review. ADR-0009 itself is unchanged.
   correction may therefore not reveal every problem.
 - Text in project files can still try to influence the model. The limits restrict what it can cause, not what
   the model writes.
-- The tests prove the application's rules, not how a real model behaves.
+- The offline tests prove the application's rules, not how a real model behaves.
 
 ## CLI (Stage 2)
 
@@ -1492,7 +1494,34 @@ text must state it as a limit on saved books, or describe that another book is r
 - **One pass proves that the parts work together.** It doesn't measure how often a model answers well. That
   needs an evaluation set, planned for Stage 6.
 
-**Status: pending.** This test has not been run yet.
+**Status: passed on 2026-12-24**, on its first run, with `claude-haiku-5-5` and prompt `requirements-v2`.
+
+**First reviewed answer.** On the same day, one ordinary `ask "Acme Bookstore needs a wishlist feature"` also
+succeeded, with the default limits:
+
+| Measure | Result |
+|---|---|
+| Model requests, tool calls, corrections | 4, 7, 0 |
+| Tokens | 19,528 input and 3,404 output, 23% of the estimated-token limit |
+| Time | 18.8 seconds |
+| Cost at that day's list prices | About $0.004 |
+| Afterwards | The project copy was deleted, and the result was kept |
+
+The AI coding assistant compared the answer with the project's files, and the project owner
+accepted its review:
+
+- **Good:** every documented rule it used was correct, including the 10-copy limit and an exact error message.
+  It asked about the behaviour that the product notes call undecided, instead of choosing.
+- **Missing:** whether a list is private to its customer, a criterion for viewing the list again, and saving a
+  book that is already out of stock.
+- **Against the prompt:** two assumptions weren't labelled: that saving a book twice shows no error, and that
+  only signed-in customers can save books.
+- **Hard to test:** one criterion said only that existing limits "still apply".
+
+Validation can't find such problems, because it checks structure, not meaning. The prompt was kept unchanged,
+because tuning it to one answer could make others worse. The five findings (three missing,
+one about labels, one hard to test) are the first scenarios of the evaluation set in
+[Stage 6](roadmap.md#stage-6--code-review-and-qa-automation).
 
 ## Dashboard pages and data sources
 
@@ -1597,8 +1626,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
   line, and saves its results as local files, not in the database (see [CLI](#cli-stage-2)).
 - Requirements traceability has only its foundation: validated requirements that no other artifact refers to
   yet (see [Requirements traceability](#requirements-traceability)).
-- The requirements agent with tools hasn't been validated with a real model yet (see
-  [Live validation](#live-validation)).
+- The requirements agent has been validated with only two live runs of one idea. The quality of its answers
+  isn't measured yet (see [Live validation](#live-validation)).
 - The workspace isn't an operating-system sandbox (see [Workspace](#workspace-stage-3)).
 - No authentication, and therefore no approval actions in the dashboard yet.
 - Metrics aggregate rows in Python. This is suitable for demo scale; large live datasets will
