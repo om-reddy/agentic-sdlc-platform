@@ -39,15 +39,30 @@ from agentic_sdlc.llm.errors import (
     LLMTimeoutError,
 )
 from agentic_sdlc.llm.models import (
+    MAX_TOOL_ARGUMENTS_CHARS,
+    MAX_TOOL_CALL_ID_CHARS,
+    AssistantTurn,
+    ConversationItem,
     LLMMessage,
     LLMRequest,
+    LLMResponse,
     MessageRole,
+    OpaqueProviderContent,
     OutputSchema,
     ReasoningEffort,
     StopReason,
     TokenUsage,
+    ToolCall,
+    ToolChoice,
+    ToolDefinition,
+    ToolResult,
+    ToolResults,
 )
-from agentic_sdlc.llm.settings import UNSUPPORTED_CREDENTIAL_VARIABLES, AnthropicSettings
+from agentic_sdlc.llm.settings import (
+    ADAPTIVE_THINKING_MODELS,
+    UNSUPPORTED_CREDENTIAL_VARIABLES,
+    AnthropicSettings,
+)
 from conftest import NetworkAccessBlockedError
 
 PLANTED_KEY = "sk-ant-test-PLANTED-not-real-0000"
@@ -161,8 +176,9 @@ def ask(
     *,
     model: str = "claude-haiku-5-5",
     effort: ReasoningEffort | None = None,
-    messages: tuple[LLMMessage, ...] | None = None,
+    messages: tuple[ConversationItem, ...] | None = None,
     output_schema: OutputSchema | None = None,
+    **tool_values: Any,
 ) -> LLMRequest:
     return LLMRequest(
         model=model,
@@ -171,6 +187,7 @@ def ask(
         max_tokens=500,
         effort=effort,
         output_schema=output_schema,
+        **tool_values,
     )
 
 
@@ -634,6 +651,486 @@ class TestUnsupportedSchemas:
         assert "During handling" not in "".join(traceback.format_exception(error))
 
 
+# --- Tool use and token counting (ADR-0009) -----------------------------------------------
+
+
+class ReadFileInput(Closed):
+    """What a fictional file tool accepts: one required and two optional arguments."""
+
+    path: str = Field(min_length=1, max_length=200, description="Path inside the project.")
+    encoding: Literal["utf-8", "ascii"] = "utf-8"
+    max_lines: int | None = Field(default=None, ge=1)
+
+
+READ_FILE = ToolDefinition(
+    name="read_file",
+    description="Read one text file of the project.",
+    input_schema=json.dumps(ReadFileInput.model_json_schema()),
+)
+LIST_FILES = ToolDefinition(
+    name="list_files",
+    description="List the files of the project.",
+    input_schema='{"type": "object", "properties": {}, "additionalProperties": false}',
+)
+TOOLS = (READ_FILE, LIST_FILES)
+SECRET_OUTPUT = "PLANTED-model-output"
+
+
+def tool_use(call_id: Any = "toolu_1", **overrides: Any) -> dict[str, Any]:
+    block = {"type": "tool_use", "id": call_id, "name": "read_file", "input": {"path": "a.md"}}
+    return {**block, **overrides}
+
+
+CONTENT: list[dict[str, Any]] = [
+    {"type": "thinking", "thinking": "", "signature": "EqQB+/=="},
+    {"type": "text", "text": "Reading é😀\u2028 ", "citations": None},
+    {"type": "redacted_thinking", "data": "opaque=="},
+    tool_use("toolu_1", input={"path": "docs/é.md", "n": 1.0, "none": None}, caller=None),
+    {"type": "future_block", "text": SECRET_OUTPUT, "nested": {"b": [1, None], "a": 1e3}},
+    {"type": "thinking", "thinking": "Second.", "signature": "s2", "added_later": {"k": []}},
+    tool_use("toolu_2", name="list_files", input={}),
+    {"type": "text", "text": "now."},
+]
+
+
+def raw_ok(content: str, stop_reason: str = "tool_use") -> httpx2.Response:
+    """A response with content given as JSON text, for JSON that Python would not write."""
+    body = json.dumps(message_json(content=[], stop_reason=stop_reason))
+    body = body.replace('"content": []', f'"content": {content}')
+    return httpx2.Response(200, content=body.encode(), headers={"content-type": "application/json"})
+
+
+def tool_reply(content: list[dict[str, Any]] | None = None) -> LLMResponse:
+    recorder = Recorder(ok(content=content or CONTENT, stop_reason="tool_use"))
+    return make_client(recorder).complete(ask(tools=TOOLS))
+
+
+def follow_up(turn: AssistantTurn, **values: Any) -> LLMRequest:
+    """The request that answers every call in ``turn``."""
+    answers = tuple(ToolResult(call_id=c.call_id, content="ok") for c in turn.tool_calls)
+    question = LLMMessage(role=MessageRole.USER, content=PROMPT_TEXT)
+    return ask(messages=(question, turn, ToolResults(results=answers)), tools=TOOLS, **values)
+
+
+class TestToolRequest:
+    def test_sends_strict_tools_with_adaptive_thinking(self) -> None:
+        recorder = Recorder(ok())
+        make_client(recorder).complete(ask(tools=(LIST_FILES,)))
+        assert recorder.body == {
+            **TestPlainTextRequestsAreUnchanged.PLAIN_BODY,
+            "tools": [
+                {
+                    "name": "list_files",
+                    "description": "List the files of the project.",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                    "strict": True,
+                }
+            ],
+            "tool_choice": {"type": "auto"},
+            "thinking": {"type": "adaptive"},
+        }
+
+    def test_the_sent_schema_keeps_the_argument_contract(self) -> None:
+        recorder = Recorder(ok())
+        make_client(recorder).complete(ask(tools=(READ_FILE,)))
+        sent = recorder.body["tools"][0]["input_schema"]
+        original = json.loads(READ_FILE.input_schema)
+
+        # What is kept as a rule: names, order, types, choices, what is required, and no extras.
+        assert sent["type"] == "object"
+        assert sent["additionalProperties"] is False
+        assert sent["required"] == original["required"] == ["path"]
+        assert list(sent["properties"]) == ["path", "encoding", "max_lines"]
+        assert sent["properties"]["path"]["type"] == "string"
+        encoding = sent["properties"]["encoding"]
+        assert encoding["enum"] == ["utf-8", "ascii"]  # the type is dropped, but implied
+        max_lines = sent["properties"]["max_lines"]
+        assert [option["type"] for option in max_lines["anyOf"]] == ["integer", "null"]
+
+        # What is only a hint: limits and defaults. They are loosened, never tightened or lost.
+        path = sent["properties"]["path"]
+        assert path["description"].startswith("Path inside the project.")
+        assert "maxLength: 200" in path["description"]
+        assert "default: utf-8" in encoding["description"]
+        assert "minimum: 1" in max_lines["anyOf"][0]["description"]
+        for schema in subschemas(sent):
+            assert schema.keys().isdisjoint({"minLength", "maxLength", "minimum"})
+
+    def test_arguments_that_break_a_hint_are_returned_for_the_caller_to_reject(self) -> None:
+        reply = tool_reply([tool_use(input={"path": "", "max_lines": 0})])
+        assert reply.turn is not None
+        with pytest.raises(ValueError, match="2 validation errors"):
+            ReadFileInput.model_validate_json(reply.turn.tool_calls[0].arguments)
+
+    def test_an_unsupported_tool_schema_is_rejected_before_sending(self) -> None:
+        for schema in ('{"type": "object"}', json.dumps(TextMap.model_json_schema())):
+            recorder = Recorder()
+            with pytest.raises(LLMRequestError, match="tool schema"):
+                tool = LIST_FILES.model_copy(update={"input_schema": schema})
+                make_client(recorder).complete(ask(tools=(tool,)))
+            assert recorder.requests == []
+
+    @pytest.mark.parametrize("choice", list(ToolChoice))
+    @pytest.mark.parametrize("schema", [None, BOOK_SCHEMA], ids=["text", "json"])
+    def test_tool_choice_combines_with_an_output_schema(
+        self, choice: ToolChoice, schema: OutputSchema | None
+    ) -> None:
+        recorder = Recorder(ok())
+        request = ask(tools=TOOLS, tool_choice=choice, output_schema=schema)
+        make_client(recorder).complete(request)
+        assert recorder.body["tool_choice"] == {"type": choice.value}
+        assert len(recorder.body["tools"]) == 2
+        assert recorder.body["thinking"] == {"type": "adaptive"}
+        expected = {"format": SENT_BOOK_FORMAT} if schema else None
+        assert recorder.body.get("output_config") == expected
+
+    def test_tools_with_an_unverified_model_fail_before_any_request(self) -> None:
+        assert frozenset({"claude-haiku-5-5"}) == ADAPTIVE_THINKING_MODELS
+        recorder = Recorder()
+        request = ask(model="claude-unlisted", tools=TOOLS)
+        for send in (make_client(recorder).complete, make_client(recorder).count_input_tokens):
+            with pytest.raises(LLMConfigurationError, match="claude-haiku-5-5"):
+                send(request)
+        assert recorder.requests == []
+
+    def test_results_are_sent_in_one_user_message(self) -> None:
+        reply = tool_reply()
+        assert reply.turn is not None
+        request = ask(
+            tools=TOOLS,
+            messages=(
+                LLMMessage(role=MessageRole.USER, content=PROMPT_TEXT),
+                reply.turn,
+                ToolResults(
+                    results=(
+                        ToolResult(call_id="toolu_1", content="# Acme Bookstore"),
+                        ToolResult(call_id="toolu_2", content="Not found.", is_error=True),
+                    )
+                ),
+            ),
+        )
+        recorder = Recorder(ok())
+        make_client(recorder).complete(request)
+        assert recorder.body["messages"][2] == {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": "# Acme Bookstore",
+                    "is_error": False,
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_2",
+                    "content": "Not found.",
+                    "is_error": True,
+                },
+            ],
+        }
+
+    def test_the_timeout_is_passed_on_only_when_set(self) -> None:
+        recorder = Recorder(ok(), ok())
+        client = make_client(recorder, timeout_seconds=30)
+        client.complete(ask(timeout_seconds=2.5))
+        client.complete(ask())
+        limits = [request.extensions["timeout"] for request in recorder.requests]
+        # Four separate limits, each for one wait. None of them covers the whole request.
+        assert limits[0] == {"connect": 2.5, "read": 2.5, "write": 2.5, "pool": 2.5}
+        assert limits[1]["read"] == 30
+
+
+class TestToolResponse:
+    def test_maps_text_and_calls_and_keeps_everything_else_opaque(self) -> None:
+        reply = tool_reply()
+        assert reply.stop_reason is StopReason.TOOL_USE
+        assert reply.text == "Reading é😀\u2028 now."
+        assert reply.turn is not None
+        assert reply.turn.text == reply.text
+        assert reply.turn.tool_calls == (
+            ToolCall(
+                call_id="toolu_1",
+                name="read_file",
+                arguments='{"path": "docs/é.md", "n": 1.0, "none": null}',
+            ),
+            ToolCall(call_id="toolu_2", name="list_files", arguments="{}"),
+        )
+        assert reply.turn.provider_content.provider == "anthropic"
+
+    def test_text_may_be_empty(self) -> None:
+        assert tool_reply([tool_use()]).text == ""
+
+    def test_an_answer_is_possible_when_tools_are_offered(self) -> None:
+        for choice in ToolChoice:
+            reply = make_client(Recorder(ok())).complete(ask(tools=TOOLS, tool_choice=choice))
+            assert reply.stop_reason is StopReason.END_TURN
+            assert reply.turn is not None
+            assert (reply.turn.text, reply.turn.tool_calls) == ("Stories.", ())
+
+    def test_a_name_that_matches_no_tool_is_passed_on(self) -> None:
+        reply = tool_reply([tool_use(name="delete_all")])
+        assert reply.turn is not None
+        assert reply.turn.tool_calls[0].name == "delete_all"
+
+    @pytest.mark.parametrize(
+        "values",
+        [{}, {"tools": TOOLS, "tool_choice": ToolChoice.NONE}],
+        ids=["not_offered", "disabled"],
+    )
+    @pytest.mark.parametrize("reason", ["tool_use", "end_turn"])
+    def test_a_call_without_available_tools_is_an_error(
+        self, values: dict[str, Any], reason: str
+    ) -> None:
+        recorder = Recorder(ok(content=[tool_use()], stop_reason=reason))
+        with pytest.raises(LLMResponseError) as caught:
+            make_client(recorder).complete(ask(**values))
+        assert caught.value.usage is not None
+
+    @pytest.mark.parametrize(
+        ("reason", "content"),
+        [
+            ("tool_use", [{"type": "text", "text": "No call."}]),
+            ("tool_use", []),
+            ("end_turn", [{"type": "text", "text": "Hi."}, tool_use()]),
+            ("stop_sequence", [tool_use()]),
+        ],
+    )
+    def test_the_stop_reason_must_match_the_calls(
+        self, reason: str, content: list[dict[str, Any]]
+    ) -> None:
+        recorder = Recorder(ok(content=content, stop_reason=reason))
+        with pytest.raises(LLMResponseError, match="does not match its tool calls"):
+            make_client(recorder).complete(ask(tools=TOOLS))
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [("max_tokens", LLMOutputTruncatedError), ("refusal", LLMRefusalError)],
+    )
+    def test_a_cut_off_call_is_never_returned(self, reason: str, expected: type[LLMError]) -> None:
+        recorder = Recorder(ok(content=[tool_use(input={"path": "do"})], stop_reason=reason))
+        with pytest.raises(expected):
+            make_client(recorder).complete(ask(tools=TOOLS))
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            json.dumps([tool_use(input=SECRET_OUTPUT)]),
+            json.dumps([tool_use(input=[SECRET_OUTPUT])]),
+            json.dumps([tool_use(input=None)]),
+            '[{"type": "tool_use", "id": "toolu_1", "name": "read_file"}]',
+            '[{"type": "tool_use", "name": "read_file", "input": {}}]',
+            json.dumps([tool_use(None)]),
+            json.dumps([tool_use(5)]),
+            json.dumps([tool_use("")]),
+            json.dumps([tool_use("i" * (MAX_TOOL_CALL_ID_CHARS + 1))]),
+            json.dumps([tool_use("same"), tool_use("same")]),
+            json.dumps([tool_use(name=None)]),
+            json.dumps([tool_use(name="")]),
+            json.dumps([tool_use(name="n" * 129)]),
+            json.dumps([tool_use(input={"path": "x" * MAX_TOOL_ARGUMENTS_CHARS})]),
+            '[{"type": "tool_use", "id": "a", "name": "n", "input": {"n": NaN}}]',
+            '[{"type": "tool_use", "id": "a", "name": "n", "input": {"n": 1e400}}]',
+            json.dumps([tool_use(input={"path": "\ud800"})]),
+            json.dumps([tool_use(), {"type": "future_block", "data": "\ud800"}]),
+            f'[{json.dumps(tool_use())}, {{"type": "future_block", "n": Infinity}}]',
+            json.dumps([tool_use(), {"type": "text", "text": None}]),
+            json.dumps([tool_use(), {"no_type": SECRET_OUTPUT}]),
+            json.dumps([tool_use(), SECRET_OUTPUT]),
+            json.dumps([None]),
+            json.dumps(SECRET_OUTPUT),
+            "null",
+            "5",
+        ],
+    )
+    def test_malformed_content_is_a_safe_error(
+        self, content: str, caplog: pytest.LogCaptureFixture, recwarn: pytest.WarningsRecorder
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        with pytest.raises(LLMResponseError, match="could not be used") as caught:
+            make_client(Recorder(raw_ok(content))).complete(ask(tools=TOOLS))
+        assert caught.value.usage == TokenUsage(input_tokens=12, output_tokens=7)
+        assert caught.value.__cause__ is None
+        assert SECRET_OUTPUT not in "".join(traceback.format_exception(caught.value))
+        assert SECRET_OUTPUT not in caplog.text
+        assert not recwarn.list
+
+
+class TestReplay:
+    """An assistant turn goes back exactly as it came, whatever blocks it holds."""
+
+    def test_every_block_is_sent_back_unchanged_and_in_order(
+        self, recwarn: pytest.WarningsRecorder
+    ) -> None:
+        reply = tool_reply()
+        assert reply.turn is not None
+        recorder = Recorder(ok())
+        make_client(recorder).complete(follow_up(reply.turn))
+        sent = recorder.body["messages"][1]
+        assert sent["role"] == "assistant"
+        # As text, because Python considers 1, 1.0 and True equal. Only key order may differ.
+        assert json.dumps(sent["content"], sort_keys=True) == json.dumps(CONTENT, sort_keys=True)
+        assert not recwarn.list
+
+    def test_a_longer_conversation_never_changes_what_was_sent_before(self) -> None:
+        first = [{"type": "thinking", "thinking": "", "signature": "s1"}, tool_use("toolu_1")]
+        second = [tool_use("toolu_2"), {"type": "future_block", "x": None}, tool_use("toolu_3")]
+        recorder = Recorder(
+            ok(content=first, stop_reason="tool_use"),
+            ok(content=second, stop_reason="tool_use"),
+            ok(content=[{"type": "text", "text": "not json"}]),
+            ok(),
+        )
+        client = make_client(recorder)
+        messages: tuple[ConversationItem, ...] = (
+            LLMMessage(role=MessageRole.USER, content=PROMPT_TEXT),
+        )
+        while len(recorder.requests) < 3:
+            turn = client.complete(ask(messages=messages, tools=TOOLS)).turn
+            assert turn is not None
+            answers = tuple(ToolResult(call_id=c.call_id, content="ok") for c in turn.tool_calls)
+            correction = LLMMessage(role=MessageRole.USER, content="Not valid JSON.")
+            messages += (turn, ToolResults(results=answers) if answers else correction)
+        client.complete(ask(messages=messages, tools=TOOLS, tool_choice=ToolChoice.NONE))
+
+        bodies = [json.loads(request.content) for request in recorder.requests]
+        for earlier, later in zip(bodies, bodies[1:], strict=False):
+            assert later["messages"][: len(earlier["messages"])] == earlier["messages"]
+            for fixed in ("system", "tools", "thinking"):
+                assert later[fixed] == earlier[fixed]
+        assert [body["tool_choice"]["type"] for body in bodies] == ["auto"] * 3 + ["none"]
+        assert bodies[-1]["messages"][3]["content"] == second
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"text": "Other text."},
+            {"tool_calls": ()},
+            {"tool_calls": "first_only"},
+            {"tool_calls": "reversed"},
+            {"tool_calls": "other_arguments"},
+            {"provider_content": "[]"},
+            {"provider_content": "{}"},
+            {"provider_content": "5"},
+            {"provider_content": '[{"type": "tool_use"}]'},
+        ],
+        ids=lambda change: str(*change.items()),
+    )
+    def test_a_turn_that_disagrees_with_its_content_is_never_sent(
+        self, change: dict[str, Any]
+    ) -> None:
+        turn = tool_reply().turn
+        assert turn is not None
+        calls = turn.tool_calls
+        variants = {
+            "first_only": calls[:1],
+            "reversed": calls[::-1],
+            "other_arguments": (calls[0].model_copy(update={"arguments": "{}"}), calls[1]),
+        }
+        values: dict[str, Any] = {"text": turn.text, "tool_calls": calls, **change}
+        if isinstance(values["tool_calls"], str):
+            values["tool_calls"] = variants[values["tool_calls"]]
+        content = turn.provider_content
+        if "provider_content" in change:
+            payload = change["provider_content"]
+            content = OpaqueProviderContent(provider="anthropic", payload=payload)
+        altered = AssistantTurn(**{**values, "provider_content": content})
+
+        question = LLMMessage(role=MessageRole.USER, content=PROMPT_TEXT)
+        request = (
+            follow_up(altered)
+            if altered.tool_calls
+            else ask(messages=(question, altered, question), tools=TOOLS)
+        )
+        recorder = Recorder()
+        client = make_client(recorder)
+        for send in (client.complete, client.count_input_tokens):
+            with pytest.raises(LLMRequestError, match="does not match") as caught:
+                send(request)
+            assert_safe(caught.value)
+            assert SECRET_OUTPUT not in "".join(traceback.format_exception(caught.value))
+        assert recorder.requests == []
+
+    def test_content_from_another_provider_is_never_sent(self) -> None:
+        turn = tool_reply().turn
+        assert turn is not None
+        content = turn.provider_content.model_copy(update={"provider": "other"})
+        recorder = Recorder()
+        with pytest.raises(LLMRequestError, match="another model service"):
+            make_client(recorder).complete(
+                follow_up(turn.model_copy(update={"provider_content": content}))
+            )
+        assert recorder.requests == []
+
+    def test_repr_shows_no_unknown_block_or_tool_data(self) -> None:
+        turn = tool_reply().turn
+        assert turn is not None
+        for text in (repr(turn), repr(follow_up(turn).messages[1:])):
+            for hidden in (SECRET_OUTPUT, "EqQB", "opaque==", "docs/", "toolu_1"):
+                assert hidden not in text
+
+
+class TestCountInputTokens:
+    @staticmethod
+    def count(value: Any = 321) -> httpx2.Response:
+        return httpx2.Response(200, json={"input_tokens": value})
+
+    def test_sends_what_complete_sends_except_max_tokens(self) -> None:
+        turn = tool_reply().turn
+        assert turn is not None
+        for request in (
+            ask(),
+            ask(effort=ReasoningEffort.LOW, output_schema=BOOK_SCHEMA),
+            follow_up(turn, output_schema=BOOK_SCHEMA, timeout_seconds=4),
+        ):
+            recorder = Recorder(self.count(), ok())
+            client = make_client(recorder)
+            assert client.count_input_tokens(request) == 321
+            client.complete(request)
+            counted, completed = recorder.requests
+            assert counted.url.path == "/v1/messages/count_tokens"
+            assert counted.extensions["timeout"] == completed.extensions["timeout"]
+            expected = json.loads(completed.content)
+            assert expected.pop("max_tokens") == 500
+            assert json.loads(counted.content) == expected
+
+    def test_zero_is_a_valid_count(self) -> None:
+        assert make_client(Recorder(self.count(0))).count_input_tokens(ask()) == 0
+
+    @pytest.mark.parametrize("value", [-1, True, 1.5, "12", None, [1]])
+    def test_an_invalid_count_is_a_response_error(self, value: Any) -> None:
+        with pytest.raises(LLMResponseError, match="invalid token count"):
+            make_client(Recorder(self.count(value))).count_input_tokens(ask())
+
+    def test_a_missing_count_or_other_body_is_a_response_error(self) -> None:
+        for response in (
+            httpx2.Response(200, json={}),
+            httpx2.Response(200, json=[1]),
+            httpx2.Response(200, content=b"<html>", headers={"content-type": "text/html"}),
+        ):
+            with pytest.raises(LLMResponseError):
+                make_client(Recorder(response)).count_input_tokens(ask())
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [(400, LLMRequestError), (429, LLMRateLimitError), (500, LLMServiceError)],
+    )
+    def test_failures_map_to_the_same_errors(self, status: int, expected: type[LLMError]) -> None:
+        with pytest.raises(expected) as caught:
+            make_client(Recorder(failure(status))).count_input_tokens(ask())
+        assert_safe(caught.value)
+
+    def test_a_timeout_maps_to_a_timeout_error(self) -> None:
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ReadTimeout("timed out", request=request)
+
+        with pytest.raises(LLMTimeoutError):
+            make_client(handler).count_input_tokens(ask())
+
+
 class TestCredentials:
     def test_the_api_key_is_sent_as_the_only_credential(self) -> None:
         recorder = Recorder(ok())
@@ -908,6 +1405,38 @@ class TestErrors:
         with pytest.raises(LLMError) as caught:
             make_client(Recorder(bad)).complete(ask())
         assert_safe(caught.value)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b'{"text": "PLANTED-model-output',
+            b'"PLANTED-model-output \xff"',
+            b"9" * 5_000,
+            b"[" * 200_000,
+            b"[]",
+            b"null",
+        ],
+        ids=["cut_off", "bad_utf8", "huge_number", "too_deep", "list", "null"],
+    )
+    def test_malformed_json_is_a_safe_response_error(self, body: bytes) -> None:
+        # The SDK lets the decoding errors behind the first four escape as they are.
+        bad = httpx2.Response(200, content=body, headers={"content-type": "application/json"})
+        client = make_client(Recorder(bad, bad))
+        for send in (client.complete, client.count_input_tokens):
+            with pytest.raises(LLMResponseError) as caught:
+                send(ask())
+            assert caught.value.__cause__ is None
+            assert "PLANTED" not in "".join(traceback.format_exception(caught.value))
+
+    def test_a_response_without_usage_is_a_response_error(self) -> None:
+        body = message_json()
+        del body["usage"]
+        with pytest.raises(LLMResponseError, match="invalid token usage"):
+            make_client(Recorder(httpx2.Response(200, json=body))).complete(ask())
+
+    def test_an_unknown_block_does_not_break_a_plain_text_answer(self) -> None:
+        content = [{"type": "future_block", "text": "hidden"}, {"type": "text", "text": "Hi."}]
+        assert make_client(Recorder(ok(content=content))).complete(ask()).text == "Hi."
 
     def test_no_sdk_exception_escapes(self) -> None:
         for status in (400, 401, 429, 500):

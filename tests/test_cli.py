@@ -33,7 +33,14 @@ from agentic_sdlc.llm.errors import (
     LLMTimeoutError,
 )
 from agentic_sdlc.llm.fake import FakeLLMClient
-from agentic_sdlc.llm.models import LLMRequest, LLMResponse, StopReason, TokenUsage
+from agentic_sdlc.llm.models import (
+    LLMMessage,
+    LLMRequest,
+    LLMResponse,
+    MessageRole,
+    StopReason,
+    TokenUsage,
+)
 from agentic_sdlc.llm.settings import AnthropicSettings
 
 IDEA = "Acme Bookstore needs a wishlist feature"
@@ -89,6 +96,9 @@ class ClosableFake:
 
     def complete(self, request: LLMRequest) -> LLMResponse:
         return self.fake.complete(request)
+
+    def count_input_tokens(self, request: LLMRequest) -> int:
+        return self.fake.count_input_tokens(request)
 
     def close(self) -> None:
         self.closed = True
@@ -220,7 +230,8 @@ class TestAskSuccess:
             "low",
         )
         assert request.system == REQUIREMENTS_PROMPT
-        assert request.messages[0].content == f"<idea>{IDEA}</idea>"
+        idea = LLMMessage(role=MessageRole.USER, content=f"<idea>{IDEA}</idea>")
+        assert request.messages == (idea,)
         assert factory.settings[0].model == "claude-test-model"
 
     def test_closes_the_client(self, run: Any) -> None:

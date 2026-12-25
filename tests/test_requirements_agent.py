@@ -171,7 +171,9 @@ class TestValidIdeas:
     def test_the_accepted_idea_is_what_the_model_receives(self) -> None:
         fake = FakeLLMClient.replying(STORIES)
         make_agent(fake).run(" Café 👩\u200d💻 board ")
-        assert fake.requests[0].messages[0].content == "<idea>Café 👩\u200d💻 board</idea>"
+        message = fake.requests[0].messages[0]
+        assert isinstance(message, LLMMessage)
+        assert message.content == "<idea>Café 👩\u200d💻 board</idea>"
 
 
 class TestInvalidIdeas:

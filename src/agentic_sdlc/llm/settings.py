@@ -61,6 +61,14 @@ Maintained by hand (ADR-0008). Claude Haiku 5.5 accepts ``low`` through ``max``,
 (platform.claude.com, checked 2026-12-17).
 """
 
+ADAPTIVE_THINKING_MODELS: frozenset[str] = frozenset({"claude-haiku-5-5"})
+"""Models verified to accept adaptive thinking together with tools (ADR-0009).
+
+The Anthropic adapter refuses requests with tools for any other model, before sending them.
+Maintained by hand, from Anthropic's official thinking and tool-use documentation
+(platform.claude.com, checked 2026-12-24).
+"""
+
 API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 
 ENV_FIELDS: dict[str, str] = {

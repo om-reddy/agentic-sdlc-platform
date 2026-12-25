@@ -59,7 +59,7 @@ models are shared by every layer.
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
-| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request and response models with validated limits, including an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
+| LLM (Stage 2, in progress) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stage 2, in progress) | `agentic_sdlc.agents` | Agents that turn one input into one result with one logical LLM request: the `SDLCBaseAgent` base class (`base.py`), the agent models `ModelOptions` and `AgentResult` (`models.py`), `AgentInputError` (`errors.py`) and the first agent, `RequirementsAgent` (`requirements.py`). See [Agents](#agents-stage-2). |
 | Workspace (Stage 3, in progress) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Not used by an agent, a tool or the CLI yet. See [Workspace](#workspace-stage-3). |
 | CLI (Stage 2, in progress) | `agentic_sdlc.cli` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads the settings, creates `AnthropicClient`, passes it to `RequirementsAgent`, prints the result and writes one JSON log record per `ask`. See [CLI](#cli-stage-2). |
@@ -261,27 +261,27 @@ agents never see provider types.
   provider whose input count includes cached tokens would have to subtract them.
 
 **Stop reasons.**
-- `StopReason` has four values:
+- `StopReason` has five values:
   - `end_turn` and `stop_sequence` produce an `LLMResponse`.
+  - `tool_use` produces an `LLMResponse` whose turn holds the tool calls (Stage 3).
   - `max_tokens` is raised as `LLMOutputTruncatedError`.
   - `refusal` is raised as `LLMRefusalError`.
 - Providers report other outcomes as well. The installed Anthropic SDK (2.22) also lists
-  `tool_use`, `pause_turn` and `model_context_window_exceeded`. Tool execution (Stage 3) is
-  expected to add stop reasons to this contract.
-- Until then, the adapter maps every provider outcome explicitly, either to one of the four
-  values or to a typed error. It never passes a provider's raw value through. An outcome the
+  `pause_turn` and `model_context_window_exceeded`.
+- The adapter maps every provider outcome explicitly, either to one of the five values or to a
+  typed error. It never passes a provider's raw value through. An outcome the
   adapter does not recognize is raised as an `LLMResponseError`, not returned as a response.
 - Adding a stop reason is a deliberate change to `StopReason` and its tests.
 
-**Errors and sensitive data.** Every failure of `LLMClient.complete` reaches agents and the
+**Errors and sensitive data.** Every failure of an `LLMClient` method reaches agents and the
 CLI as an `LLMError` subclass, never as a provider exception.
 
 - Error messages are fixed, generic text written by the platform. They never contain a
   provider's exception message or response body, a prompt, model output, an API key or
   other credential, or request headers.
 - The adapter maps provider exceptions by class and status code, never by message text. It
-  keeps the original exception as `__cause__`, only for local debugging. Schema errors have no
-  `__cause__` (see **Structured output** below).
+  keeps the original exception as `__cause__`, only for local debugging. Errors about a schema
+  or a response's content have no `__cause__` (see **Structured output** below).
 - User-facing output and logs show only the `LLMError` message and its safe fields: the error
   class, status code, request ID and token usage. They never show the chained provider
   exception, its message or a traceback that includes it.
@@ -404,6 +404,95 @@ never tighten it, because valid answers would become impossible.*
   can't prove that the live API accepts the schema or that the model follows it. The opt-in live
   test in ADR-0009, section 9, will check that once the agent uses schemas.
 
+**Tool use and conversations (Stage 3).** The contract can offer tools, carry the model's tool
+calls and their results, and count input tokens. It is implemented and tested offline. **No
+agent uses it yet**: the tools, the loop that runs them and its limits are later steps of
+[ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
+
+```mermaid
+sequenceDiagram
+    participant Caller as Caller (planned: the tool loop)
+    participant Client as LLMClient
+    participant API as Model service
+
+    Caller->>Client: LLMRequest: question, tools
+    Client->>API: Provider's format
+    API-->>Client: Thinking, text and tool calls
+    Client-->>Caller: LLMResponse with an AssistantTurn
+    Note over Caller: Validate and run the calls
+    Caller->>Client: LLMRequest: question, the same turn, ToolResults
+    Client->>API: The original blocks, unchanged, then the results
+    API-->>Client: Final answer
+    Client-->>Caller: LLMResponse
+```
+
+| Model | Holds |
+|---|---|
+| `ToolDefinition` | A tool's name, description and argument schema. It can't run anything |
+| `ToolCall` | Call ID, tool name and arguments as JSON text. All untrusted model output |
+| `ToolResults` | One `ToolResult` per call: call ID, text of at most 32 KiB and an error flag |
+| `AssistantTurn` | The visible text, the tool calls and the `OpaqueProviderContent` they came from |
+
+- **Conversation state belongs to the caller.** Clients and the model service remember nothing
+  between requests, so each request carries the whole conversation. The caller only adds to the
+  end. It must keep the system prompt, tools and earlier messages the same, because Claude's
+  thinking blocks are valid only in the conversation that produced them. One request can't show
+  what an earlier one held, so the planned loop must ensure this.
+- **Encapsulation.** `OpaqueProviderContent` holds everything the provider returned for a turn,
+  including encrypted reasoning and block types we don't know. Only the adapter that created it
+  reads it. Other code uses the visible text and tool calls.
+- **Provider abstraction.** Callers work with the same models whatever the provider. Content is
+  tagged with its provider, and an adapter refuses another provider's content.
+- **Opaque content is preserved, not rebuilt.** The adapter sends the original blocks back with
+  the same values and in the same order. Only the order of keys inside a block can change, which
+  Anthropic documents as having no effect.
+- **The two views can't drift apart.** Before sending a turn, the adapter reads the text and
+  calls from the original blocks again. If they differ from the turn's, it raises
+  `LLMRequestError` and sends nothing. Otherwise, one call could be run while another is
+  reported to the model.
+
+**What is checked, and where:**
+
+| Check | Where |
+|---|---|
+| Results directly follow the calls they answer, with exactly one for each call ID; roles alternate; tools are declared if they are used | `LLMRequest`, before anything is sent |
+| Arguments and provider content are strict JSON: unique keys, finite numbers, valid Unicode | `ToolCall`, `OpaqueProviderContent` |
+| Stop reason, text and tool calls agree | `LLMResponse`, and the adapter |
+| The model called a tool although none was offered, or tools were disabled | Adapter: `LLMResponseError` |
+| The tool exists, and the arguments fit its model | **The caller** (planned). A strict schema doesn't replace this |
+
+- **Sizes:** at most 20 tools per request. Tool names have at most 128 characters, call IDs 256,
+  one call's arguments 250,000 and one turn's provider content 2,000,000. The last three are
+  sanity limits, set well above what a 16,000-token response should need. A call ID can have any
+  format, because the provider chooses it.
+- **Duplicate keys:** the Anthropic SDK parses a response before the adapter sees it, and keeps
+  the last of two equal keys. The adapter can't detect that. The arguments we run and the content
+  we send back still agree, because both come from the same parsed value.
+- **Tool schemas** go through the same subset and conversion as output schemas (see **Structured
+  output** above). Argument names, types, choices and required fields are sent as rules. Limits
+  and defaults become hints, so the application must validate arguments.
+
+**Timeouts are cooperative.** `LLMRequest.timeout_seconds` replaces the configured timeout for one
+request, but it isn't a deadline. The SDK applies it to each wait: for a connection, and for each
+new piece of data. In a local test, a 0.6-second timeout let a response that arrived slowly finish
+after about 2 seconds. This settles a question that ADR-0009 left open.
+
+- The planned loop must check the time left before and after every provider operation, including
+  token counting. An overrun is then detected when the operation returns, but not interrupted.
+- A run can therefore last longer than its time limit. Stage 3 accepts this. A hard deadline would
+  need threads or streaming, which aren't justified for this alone.
+
+**What isn't protected.** Tool data and provider content are left out of `repr` and of error
+messages. That doesn't make every output safe:
+
+- `model_dump()`, `model_dump_json()` and a `ValidationError`'s `errors()` still contain them.
+  `hide_input_in_errors` changes only the text of the error.
+- The `repr` of a request or response still shows its system prompt, plain messages and text.
+- The SDK's debug logging prints whole requests. The CLI refuses to run while `ANTHROPIC_LOG` is
+  set.
+
+None of these may be logged.
+
 **Anthropic adapter.** `AnthropicClient` (`anthropic_client.py`) implements `LLMClient` for
 the Anthropic Messages API. It's the only application module that imports the Anthropic SDK;
 a boundary test enforces this across all of `src/`. Importing `agentic_sdlc.llm` doesn't load
@@ -417,19 +506,28 @@ the SDK.
 - **Request:** model, `max_tokens`, system prompt and messages come from the `LLMRequest`,
   which takes precedence over settings. Effort is sent as `output_config.effort` only for
   models on a verified list, currently `claude-haiku-5-5`. An output schema is sent as
-  `output_config.format`. No thinking setting (the model's
-  default applies), no sampling parameters, no tools and no streaming are sent.
+  `output_config.format`. Without tools, no thinking setting is sent, and the model's default
+  applies. No sampling parameters and no streaming are sent.
+- **Tools:** sent with `strict: true` and an explicit adaptive thinking setting. Changing that
+  setting between a tool call and its result can silently turn thinking off, so it is tied to
+  the tools, which stay the same for a whole conversation. Tools work only with models on a
+  second verified list, currently `claude-haiku-5-5`. Any other model fails with
+  `LLMConfigurationError` before a request is sent.
+- **Token counting:** `count_input_tokens` sends the same values as `complete`, except
+  `max_tokens`, to Anthropic's token-counting endpoint. The result is an estimate.
 - **Retries and timeouts:** handled by the SDK with the configured values; the adapter adds no
   retry loop. The SDK retries connection errors and status codes 408, 409, 429 and 500 and
   above. Each retried attempt may be billed.
 
 | Provider stop reason | Result |
 |---|---|
-| `end_turn`, `stop_sequence` | `LLMResponse` with the text blocks joined; thinking blocks are skipped |
+| `end_turn`, `stop_sequence` | `LLMResponse` with the text blocks joined. Other blocks, such as thinking, are kept only in the turn's provider content |
+| `tool_use`, when tools were offered and not disabled | `LLMResponse` with the tool calls in its turn |
 | `max_tokens`, `model_context_window_exceeded` | `LLMOutputTruncatedError`, with usage and request ID |
 | `refusal` | `LLMRefusalError`, with usage and request ID |
-| `tool_use`, `pause_turn`, missing or unknown (such as `schema_enforcement_failed` from newer models) | `LLMResponseError` |
-| usable stop reason with no or blank text | `LLMResponseError` |
+| `tool_use` without available tools, `pause_turn`, missing or unknown (such as `schema_enforcement_failed` from newer models) | `LLMResponseError` |
+| `end_turn` or `stop_sequence` with no or blank text | `LLMResponseError` |
+| Any of these with malformed content, or with tool calls that don't match the stop reason | `LLMResponseError` |
 
 | SDK exception | `LLMError` subclass |
 |---|---|
@@ -440,7 +538,7 @@ the SDK.
 | Status 429 | `LLMRateLimitError` |
 | Status 500 and above, including 529 (overloaded) | `LLMServiceError` |
 | Status 402 (billing) and other 4xx statuses | `LLMRequestError` |
-| Unreadable response | `LLMResponseError` |
+| Unreadable response, including malformed JSON, which the SDK raises as a plain Python error | `LLMResponseError` |
 | Any other SDK error | `LLMError` |
 
 - **Test safety:** `tests/conftest.py` removes every `ANTHROPIC_*` variable and blocks
@@ -811,8 +909,7 @@ before generated code is run.
 - Prompt injection inside project files isn't addressed here.
 - macOS and Linux only. The required operations are checked first, and any other system is refused
   before anything is created.
-- **Validation:** the tests have run on macOS only so far. CI will run them on Ubuntu Linux when a
-  pull request is opened.
+- **Validation:** the tests pass on macOS and, in CI, on Ubuntu Linux.
 
 ## CLI (Stage 2)
 
