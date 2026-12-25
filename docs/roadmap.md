@@ -11,7 +11,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1 | Project foundation | 🟨 In progress | Tooling, package layout, architecture doc and ADRs done; CLI `check` command, `.env.example` and API-key settings delivered in Stage 2 (Steps 3 and 6) |
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | 🟨 In progress | Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
-| 3 | Tools and structured outputs | 🟨 In progress | Design recorded in ADR-0009 (Accepted); no code yet |
+| 3 | Tools and structured outputs | 🟨 In progress | **Implementation and live validation complete (2026-12-24); Linux CI and pull request merge pending.** Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline. The stage is done when CI has passed and the pull request is merged |
 | 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
@@ -55,6 +55,21 @@ Order of work: Stage 1 (foundation, partly) → **Stage 1B (demo dashboard)** �
 | Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Public demo hosting | Render Free web service, native Python runtime, deployed from `main` after CI passes | [ADR-0007](adr/0007-render-free-web-service-deployment.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
+
+## Requirements traceability across stages
+
+Traceability from requirement to release is a core architectural principle, built up stage by
+stage. The design is in
+[architecture.md](architecture.md#requirements-traceability). Only the first row is implemented.
+
+| Stage | What it adds to traceability | Status |
+|---|---|---|
+| 3 | Labelled stories and assumptions with validated references; then a requirements agent that returns them | 🟨 Implemented and validated live; Linux CI and merge pending |
+| 4 | Requirements stored as a run artifact, with an identity and version that later artifacts can refer to | ⬜ Not started |
+| 5 | Design decisions, tasks and code changes that record the stories they address | ⬜ Not started |
+| 6 | Tests linked to acceptance criteria, review findings linked to stories, and coverage gaps reported | ⬜ Not started |
+| 7 | Approvals tied to an exact requirements version; a changed requirement shows which approvals to revisit | ⬜ Not started |
+| 9 | A Requirements Traceability Matrix in the dashboard | ⬜ Not started |
 
 ---
 
@@ -208,7 +223,15 @@ passing CI for Steps 5 to 7.
 
 **Progress:**
 - **Design, done:** [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) (Accepted) covers the tool-use loop, its limits, structured output and the workspace sandbox.
-- **Implementation and testing, not started:** items 1 to 5 and their automated tests remain. No Stage 3 code exists yet.
+- **Step 1, done:** the `Requirements` domain model that item 4 will return, with labelled stories and assumptions, strict validation, named error types and offline tests.
+- **Step 2, done:** the provider-neutral output schema for item 4. `LLMRequest` can carry a schema generated from a Pydantic model, and the Anthropic adapter converts and sends it.
+- **Step 3, done:** item 1, and the foundation for item 3: the sample project, and the `workspace` package with a private copy for each run, a read-only file view, atomic saving and 30-day retention. See [Workspace](architecture.md#workspace-stage-3).
+- **Step 4A, done:** the provider-neutral contract for tool use, needed for item 2: tool definitions, calls and results, assistant turns that are sent back unchanged, and input token counting. See [LLM boundary contract](architecture.md#llm-boundary-contract-stage-2).
+- **Step 4B, done:** item 3: an immutable tool set that authorizes, checks and runs calls, and the tools `list_files`, `read_file` and `write_file`. `write_file` isn't granted to any agent, and write access still needs its own ADR. See [Tools](architecture.md#tools-stage-3).
+- **Step 5, done:** items 2 and 5, and the content correction of item 4: `BoundedAgent` runs tools within fixed limits and returns validated output. See [Bounded agent runs](architecture.md#bounded-agent-runs-stage-3).
+- **Step 6, done:** the rest of item 4, and all items connected: `RequirementsAgent` inspects the project with `list_files` and `read_file` only, uses the prompt `requirements-v2`, and returns validated requirements, which `ask` saves and prints. Limits come from environment variables, and a JSON log records each request and tool call. End-to-end tests run the whole command offline, including blocked paths, planted instructions, failures and interruptions. See [RequirementsAgent](architecture.md#requirementsagent), [Context retrieval and grounding](architecture.md#context-retrieval-and-grounding-stage-3) and [CLI](architecture.md#cli-stage-2).
+- **Live validation, done (2026-12-24):** the updated opt-in test, which runs the real command once and checks tool use, conversation replay, structure, saving and grounding, passed on its first run. One ordinary `ask` with the wishlist idea also succeeded. Its review found good grounding and open questions, but also five gaps, which are the first scenarios for the evaluation set in Stage 6. See [Live validation](architecture.md#live-validation).
+- **Pending:** CI on Linux for Steps 4A to 6, and merging the pull request.
 
 ---
 
@@ -261,7 +284,12 @@ passing CI for Steps 5 to 7.
 3. A `run_tests` tool: a fixed command with no shell, inside the workspace, with a timeout and a minimal, allowlisted environment that excludes API keys and platform settings. This is the first tool that executes generated code, which is a permission expansion, so it needs its own ADR (see [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)).
 4. A coding ↔ review feedback loop with a maximum number of rounds.
 5. Deterministic checks (Ruff, tests) alongside LLM review.
-6. A small evaluation set of fictional tasks, with a pass-rate report.
+6. A small evaluation set of fictional tasks, with a pass-rate report. For the requirements agent, it starts with five scenarios from the [first live review](architecture.md#live-validation). An answer to the wishlist idea must:
+   - state, or ask, whether a customer's saved books are private to them;
+   - include a criterion for viewing the saved books again;
+   - cover, or ask about, saving a book that is already out of stock;
+   - label every choice that neither the idea nor the project states, such as what happens when a book is saved twice, or that only signed-in customers can save books;
+   - give each limit its own testable criterion, instead of saying that existing limits "still apply".
 
 **Key concepts:** LLM-as-judge, feedback loops and termination, safe subprocess execution, deterministic vs. LLM-based checks, evaluating agent quality.
 
@@ -325,6 +353,7 @@ passing CI for Steps 5 to 7.
 1. A small web app (framework chosen at the start of this stage via ADR; FastAPI with server-rendered templates is the leading option). *Decided early in Stage 1B: [ADR-0001](adr/0001-python-application-stack.md).*
 2. Pages: run list, run detail (timeline, artifacts, diffs, costs) and pending approvals.
 3. Approve and reject actions, using the same core logic as the CLI.
+4. A Requirements Traceability Matrix: one row per user story, showing its linked design, code changes, tests, review findings and approvals, with gaps highlighted. It needs the links added in Stages 4 to 7.
 
 **Key concepts:** HTTP basics, routes and templates, separating the UI from core logic, basic web security (form protection, local-only access).
 
@@ -336,6 +365,7 @@ passing CI for Steps 5 to 7.
 with timeline, artifacts, diffs and illustrative costs), showing simulated data. Pending
 approvals and the approve and reject actions (item 3) are not started; they need
 authentication and their own ADR (see [ADR-0004](adr/0004-read-only-dashboard-security.md)).
+The Requirements Traceability Matrix (item 4) is not started.
 
 ---
 

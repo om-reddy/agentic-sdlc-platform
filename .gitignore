@@ -228,6 +228,9 @@ __marimo__/
 # Generated local data, such as the demo SQLite database (rebuilt by the seed command)
 /data/
 
+# Disposable copies and saved results of agent runs (ADR-0009)
+/.workspaces/
+
 # Downloaded build tools, such as the Tailwind CSS standalone CLI (see scripts/build_css.sh)
 /.tools/
 

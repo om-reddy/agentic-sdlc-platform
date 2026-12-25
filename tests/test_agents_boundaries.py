@@ -1,8 +1,9 @@
 """Import-boundary tests: the agents package stays provider-neutral (ADR-0008).
 
 ``agentic_sdlc.agents`` may import only the Python standard library, Pydantic, its own
-modules, the provider-neutral ``agentic_sdlc.llm`` package (never the Anthropic adapter) and
-``agentic_sdlc.domain.models``, for ``AgentRole`` only.
+modules, the provider-neutral ``agentic_sdlc.llm`` package (never the Anthropic adapter), the
+``agentic_sdlc.tools`` package (ADR-0009) and the domain, for ``AgentRole`` and ``Requirements``
+only.
 """
 
 import ast
@@ -18,7 +19,10 @@ AGENTS_DIR = Path(agentic_sdlc.agents.__file__).parent
 AGENT_MODULES = sorted(AGENTS_DIR.glob("*.py"))
 ALLOWED_THIRD_PARTY = {"pydantic"}
 ADAPTER_MODULE = "agentic_sdlc.llm.anthropic_client"
-DOMAIN_MODULE = "agentic_sdlc.domain.models"
+DOMAIN_NAMES = {
+    "agentic_sdlc.domain.models": {"AgentRole"},
+    "agentic_sdlc.domain.requirements": {"Requirements"},
+}
 
 
 def import_nodes(path: Path) -> list[ast.Import | ast.ImportFrom]:
@@ -47,7 +51,8 @@ def is_allowed(module: str) -> bool:
         or module.startswith("agentic_sdlc.agents.")
         or module == "agentic_sdlc.llm"
         or module.startswith("agentic_sdlc.llm.")
-        or module == DOMAIN_MODULE
+        or module == "agentic_sdlc.tools"
+        or module in DOMAIN_NAMES
         or top_level in sys.stdlib_module_names
         or top_level in ALLOWED_THIRD_PARTY
     )
@@ -64,6 +69,8 @@ def is_allowed(module: str) -> bool:
         "agentic_sdlc.services.agents",
         "agentic_sdlc.storage.repository",
         "agentic_sdlc.domain",
+        "agentic_sdlc.tools.files",
+        "agentic_sdlc.workspace",
     ],
 )
 def test_the_rule_rejects_providers_the_adapter_and_other_application_packages(
@@ -76,9 +83,11 @@ def test_the_package_has_the_expected_modules() -> None:
     assert [path.name for path in AGENT_MODULES] == [
         "__init__.py",
         "base.py",
+        "bounded.py",
         "errors.py",
         "models.py",
         "requirements.py",
+        "runs.py",
     ]
 
 
@@ -89,21 +98,23 @@ def test_modules_import_only_allowed_packages(path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", AGENT_MODULES, ids=lambda path: path.name)
-def test_only_agent_role_is_imported_from_the_domain(path: Path) -> None:
+def test_only_agent_role_and_requirements_are_imported_from_the_domain(path: Path) -> None:
     names = {
-        alias.name
+        (node.module, alias.name)
         for node in import_nodes(path)
-        if isinstance(node, ast.ImportFrom) and node.module == DOMAIN_MODULE
+        if isinstance(node, ast.ImportFrom) and node.module in DOMAIN_NAMES
         for alias in node.names
     }
-    assert names <= {"AgentRole"}
+    allowed = {(module, name) for module, names in DOMAIN_NAMES.items() for name in names}
+    assert names <= allowed
 
 
 def test_importing_the_package_loads_no_provider_sdk_or_unrelated_application_package() -> None:
     # A fresh interpreter, because other tests in this process import the SDK and the web app.
     script = (
         "import sys, agentic_sdlc.agents\n"
-        "allowed = ('agentic_sdlc.agents', 'agentic_sdlc.llm', 'agentic_sdlc.domain')\n"
+        "allowed = tuple('agentic_sdlc.' + name for name in "
+        "('agents', 'llm', 'domain', 'tools', 'workspace'))\n"
         "loaded = sorted(n for n in sys.modules if n.split('.')[0] in "
         "{'anthropic', 'httpx', 'httpx2'} or n == 'agentic_sdlc.llm.anthropic_client' or "
         "(n.startswith('agentic_sdlc.') and not n.startswith(allowed)))\n"

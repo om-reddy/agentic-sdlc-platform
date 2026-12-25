@@ -57,7 +57,8 @@ warn_unused_configs = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 
-# Stricter checks for the provider-neutral LLM package, the agents and the CLI (ADR-0008).
+# Stricter checks for the provider-neutral LLM package, the agents, the CLI and its modules, the
+# tools and the workspace (ADR-0009).
 # Both names are needed per package: "agentic_sdlc.llm.*" does not match its own __init__.py.
 [[tool.mypy.overrides]]
 module = [
@@ -66,6 +67,12 @@ module = [
     "agentic_sdlc.agents",
     "agentic_sdlc.agents.*",
     "agentic_sdlc.cli",
+    "agentic_sdlc.run_log",
+    "agentic_sdlc.run_settings",
+    "agentic_sdlc.tools",
+    "agentic_sdlc.tools.*",
+    "agentic_sdlc.workspace",
+    "agentic_sdlc.workspace.*",
 ]
 disallow_untyped_defs = true
 disallow_any_generics = true

@@ -1,9 +1,10 @@
-"""Import-boundary tests for the CLI (ADR-0008).
+"""Import-boundary tests for the CLI and its two modules (ADR-0008, ADR-0009).
 
 ``agentic_sdlc.cli`` is the composition root. It may import the standard library, the
-``agentic_sdlc`` package itself (for ``__version__``), ``agentic_sdlc.agents`` and
-``agentic_sdlc.llm`` (including the Anthropic adapter, which it creates). It never imports a
-provider SDK directly, and never the web application, services, storage or domain packages.
+``agentic_sdlc`` package itself (for ``__version__``), its own modules ``run_settings`` and
+``run_log``, and the agents, LLM, tools and workspace packages (including the Anthropic adapter,
+which it creates). It never imports a provider SDK directly, and never the web application,
+services, storage or domain packages.
 """
 
 import ast
@@ -15,7 +16,19 @@ import pytest
 import agentic_sdlc.cli
 
 CLI_PATH = Path(agentic_sdlc.cli.__file__)
-ALLOWED_PACKAGES = ("agentic_sdlc.agents", "agentic_sdlc.llm")
+CLI_MODULES = [
+    CLI_PATH,
+    *(CLI_PATH.with_name(f"{name}.py") for name in ("run_settings", "run_log")),
+]
+ALLOWED_PACKAGES = (
+    "agentic_sdlc.agents",
+    "agentic_sdlc.llm",
+    "agentic_sdlc.run_log",
+    "agentic_sdlc.run_settings",
+    "agentic_sdlc.tools",
+    "agentic_sdlc.workspace",
+)
+THIRD_PARTY = {"cli.py": set[str](), "run_log.py": set[str](), "run_settings.py": {"pydantic"}}
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -45,8 +58,10 @@ def test_the_rule_rejects_sdks_and_other_application_packages(module: str) -> No
     assert not is_allowed(module)
 
 
-def test_the_cli_imports_only_the_standard_library_agents_and_llm() -> None:
-    assert sorted(name for name in imported_modules(CLI_PATH) if not is_allowed(name)) == []
+@pytest.mark.parametrize("path", CLI_MODULES, ids=lambda path: path.name)
+def test_only_allowed_packages_are_imported(path: Path) -> None:
+    disallowed = {name for name in imported_modules(path) if not is_allowed(name)}
+    assert disallowed == THIRD_PARTY[path.name]
 
 
 ADAPTER = "agentic_sdlc.llm.anthropic_client"
@@ -64,10 +79,11 @@ def module_level_imports(path: Path) -> set[str]:
     return names
 
 
-def test_the_adapter_and_sdk_are_never_imported_at_module_level() -> None:
+@pytest.mark.parametrize("path", CLI_MODULES, ids=lambda path: path.name)
+def test_the_adapter_and_sdk_are_never_imported_at_module_level(path: Path) -> None:
     # The SDK reads ANTHROPIC_LOG when imported, so it must load only after the CLI has
     # checked the environment (see cli.anthropic_client_factory).
-    top_level = module_level_imports(CLI_PATH)
+    top_level = module_level_imports(path)
     assert ADAPTER not in top_level
     assert not any(name.split(".")[0] == "anthropic" for name in top_level)
 

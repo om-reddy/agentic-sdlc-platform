@@ -100,6 +100,9 @@ class TestRequest:
                 events.append("complete")
                 return llm_response()
 
+            def count_input_tokens(self, request: LLMRequest) -> int:
+                raise AssertionError("a single-request agent does not count tokens")
+
         RecordingAgent(RecordingClient(), OPTIONS).run(TASK)
         assert events == ["build_user_message", "complete"]
 

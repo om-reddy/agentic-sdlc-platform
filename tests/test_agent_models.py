@@ -180,9 +180,23 @@ class TestBothModels:
 
         assert set(agents.__all__) == {
             "AgentInputError",
+            "AgentLimitError",
+            "AgentOutputError",
             "AgentResult",
+            "BoundedAgent",
+            "BoundedResult",
             "InvalidIdeaError",
             "ModelOptions",
+            "ModelRequestEvent",
+            "RequestPurpose",
+            "Requirements",
             "RequirementsAgent",
+            "RunEvent",
+            "RunLimit",
+            "RunLimits",
+            "RunObserver",
+            "RunSummary",
             "SDLCBaseAgent",
+            "ToolCallEvent",
+            "ToolCallStatus",
         }

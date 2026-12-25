@@ -1,4 +1,7 @@
-"""Tests for the ``agentic-sdlc`` command: ``ask``, ``check``, exit codes and the run log.
+"""Tests for the ``agentic-sdlc`` command: ``ask``, ``check``, output and exit codes.
+
+``test_end_to_end.py`` covers whole runs with tools and the real sample project, and
+``test_run_log.py`` covers the log format.
 
 Every test is offline. ``ask`` tests inject a ``FakeLLMClient`` through ``client_factory``;
 ``check`` tests also build the real ``AnthropicClient``, which makes no request when created.
@@ -19,7 +22,7 @@ import pytest
 
 from agentic_sdlc import cli
 from agentic_sdlc.agents.requirements import REQUIREMENTS_PROMPT
-from agentic_sdlc.cli import ExitCode, main, safe_text
+from agentic_sdlc.cli import ExitCode, main, safe_line, safe_text
 from agentic_sdlc.llm.errors import (
     LLMAuthenticationError,
     LLMConfigurationError,
@@ -33,97 +36,27 @@ from agentic_sdlc.llm.errors import (
     LLMTimeoutError,
 )
 from agentic_sdlc.llm.fake import FakeLLMClient
-from agentic_sdlc.llm.models import LLMRequest, LLMResponse, StopReason, TokenUsage
-from agentic_sdlc.llm.settings import AnthropicSettings
-
-IDEA = "Acme Bookstore needs a wishlist feature"
-STORIES = "## Summary\nReaders can save books to a wishlist.\n"
-USAGE = TokenUsage(
-    input_tokens=812, output_tokens=640, cache_read_input_tokens=5, cache_creation_input_tokens=3
+from agentic_sdlc.llm.models import (
+    LLMMessage,
+    LLMRequest,
+    LLMResponse,
+    MessageRole,
 )
+from agentic_sdlc.llm.settings import AnthropicSettings
+from agentic_sdlc.run_log import JsonLineFormatter, logger
+from ask_helpers import (
+    ANSWER,
+    IDEA,
+    USAGE,
+    ClosableFake,
+    Factory,
+    Result,
+    answer,
+    requirements,
+)
+from workspace_helpers import make_project, run_folders
+
 PLANTED_KEY = "sk-ant-PLANTED-cli-key-0123456789"
-
-LOG_FIELDS = {
-    "ts",
-    "level",
-    "event",
-    "command",
-    "role",
-    "prompt_version",
-    "model_requested",
-    "model",
-    "outcome",
-    "llm_request_attempted",
-    "stop_reason",
-    "error_type",
-    "status_code",
-    "input_tokens",
-    "output_tokens",
-    "cache_read_input_tokens",
-    "cache_creation_input_tokens",
-    "total_tokens",
-    "duration_ms",
-    "request_id",
-    "exit_code",
-}
-
-
-def response(text: str = STORIES, **overrides: Any) -> LLMResponse:
-    values: dict[str, Any] = {
-        "text": text,
-        "model": "claude-haiku-5-5",
-        "stop_reason": StopReason.END_TURN,
-        "usage": USAGE,
-        "request_id": "req_cli_1",
-    }
-    values.update(overrides)
-    return LLMResponse(**values)
-
-
-class ClosableFake:
-    """Wraps ``FakeLLMClient`` with the ``close()`` the CLI calls, and records it."""
-
-    def __init__(self, fake: FakeLLMClient) -> None:
-        self.fake = fake
-        self.closed = False
-
-    def complete(self, request: LLMRequest) -> LLMResponse:
-        return self.fake.complete(request)
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class Factory:
-    """A ``client_factory`` that returns one ``ClosableFake`` and records the settings."""
-
-    def __init__(self, *outcomes: LLMResponse | LLMError) -> None:
-        self.client = ClosableFake(FakeLLMClient(outcomes))
-        self.settings: list[AnthropicSettings] = []
-
-    def __call__(self, settings: AnthropicSettings) -> ClosableFake:
-        self.settings.append(settings)
-        return self.client
-
-    @property
-    def requests(self) -> tuple[LLMRequest, ...]:
-        return self.client.fake.requests
-
-
-class Result:
-    def __init__(self, code: int, out: str, err: str) -> None:
-        self.code, self.out, self.err = code, out, err
-
-    @property
-    def records(self) -> list[dict[str, Any]]:
-        """The JSON log records on stderr."""
-        return [json.loads(line) for line in self.err.splitlines() if line.startswith("{")]
-
-    @property
-    def record(self) -> dict[str, Any]:
-        records = self.records
-        assert len(records) == 1, records
-        return records[0]
 
 
 @pytest.fixture(autouse=True)
@@ -133,10 +66,18 @@ def no_real_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def run(capsys: pytest.CaptureFixture[str]) -> Callable[..., Result]:
+def checkout(tmp_path: Path) -> Path:
+    """A temporary project root with a tiny sample project."""
+    root = tmp_path / "checkout"
+    make_project(root)
+    return root
+
+
+@pytest.fixture
+def run(capsys: pytest.CaptureFixture[str], checkout: Path) -> Callable[..., Result]:
     def invoke(*argv: str, factory: Any = None) -> Result:
         kwargs = {} if factory is None else {"client_factory": factory}
-        code = main(list(argv), **kwargs)
+        code = main(list(argv), project_root=checkout, **kwargs)
         captured = capsys.readouterr()
         return Result(code, captured.out, captured.err)
 
@@ -193,79 +134,86 @@ class TestParser:
 
 
 class TestAskSuccess:
-    def test_prints_the_requirements_and_token_usage(self, run: Any) -> None:
-        result = run("ask", IDEA, factory=Factory(response()))
+    def test_prints_the_requirements_and_what_the_run_used(self, run: Any, checkout: Path) -> None:
+        result = run("ask", IDEA, factory=Factory(answer()))
+        (folder,) = run_folders(checkout)
         assert result.code == ExitCode.OK
-        assert result.out.startswith(STORIES)
-        assert (
-            "Tokens: input 812, output 640, total 1,460 (cache read 5, cache write 3)" in result.out
+        assert result.out == (
+            "Summary\n"
+            "  Signed-in customers can save books to a wishlist and find them again.\n"
+            "\n"
+            "User stories\n"
+            "  US1  As a signed-in customer, I want to save a book for later, so that I can\n"
+            "       find it again.\n"
+            "       - Given a signed-in customer is on a book's page, when they save the\n"
+            "         book, then the book appears on their wishlist [A1]\n"
+            "\n"
+            "Assumptions\n"
+            "  A1   A wishlist belongs to one account.\n"
+            "\n"
+            "Open questions\n"
+            "  - What happens when a saved book is discontinued?\n"
+            "\n"
+            "---\n"
+            f"Saved: {folder}/output/requirements.json\n"
+            "Model requests: 1 | Tool calls: 0 | Corrections: 0\n"
+            "Tokens: input 812, output 640, total 1,460 (cache read 5, cache write 3)\n"
+            "Model: claude-haiku-5-5 | Prompt: requirements-v2 | Request ID: req_answer\n"
         )
-        assert "Model: claude-haiku-5-5 | Prompt: requirements-v1 | Request ID: req_cli_1" in (
-            result.out
-        )
+        assert result.messages == ""
 
-    def test_sends_one_request_built_from_the_settings(
+    def test_the_saved_path_is_exact_even_with_unusual_spaces(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = tmp_path / "My  Projects"
+        make_project(root)
+        assert main(["ask", IDEA], client_factory=Factory(answer()), project_root=root) == 0
+        (folder,) = run_folders(root)
+        assert f"\nSaved: {folder}/output/requirements.json\n" in capsys.readouterr().out
+
+    def test_empty_sections_are_shown_as_none(self, run: Any) -> None:
+        vague = json.dumps(requirements(user_stories=[], assumptions=[]))
+        out = run("ask", IDEA, factory=Factory(answer(vague))).out
+        assert "User stories\n  None. See the open questions.\n" in out
+        assert "Assumptions\n  None.\n" in out
+        no_questions = json.dumps(requirements(open_questions=[]))
+        out = run("ask", IDEA, factory=Factory(answer(no_questions))).out
+        assert "Open questions\n  None.\n" in out
+
+    def test_the_request_is_built_from_the_settings(
         self, run: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("AGENTIC_SDLC_LLM_MODEL", "claude-test-model")
         monkeypatch.setenv("AGENTIC_SDLC_LLM_MAX_TOKENS", "1234")
         monkeypatch.setenv("AGENTIC_SDLC_LLM_EFFORT", "low")
-        factory = Factory(response())
+        monkeypatch.setenv("AGENTIC_SDLC_LLM_TIMEOUT_SECONDS", "45")
+        factory = Factory(answer())
         run("ask", f"  {IDEA}  ", factory=factory)
-        assert len(factory.requests) == 1
-        request = factory.requests[0]
+        (request,) = factory.requests
         assert (request.model, request.max_tokens, request.effort) == (
-            "claude-test-model",
+            "claude-haiku-5-5",
             1234,
             "low",
         )
+        assert (request.timeout_seconds, request.allow_retries) == (45, False)
         assert request.system == REQUIREMENTS_PROMPT
-        assert request.messages[0].content == f"<idea>{IDEA}</idea>"
-        assert factory.settings[0].model == "claude-test-model"
+        idea = LLMMessage(role=MessageRole.USER, content=f"<idea>{IDEA}</idea>")
+        assert request.messages == (idea,)
+        assert factory.settings[0].max_tokens == 1234
 
     def test_closes_the_client(self, run: Any) -> None:
-        factory = Factory(response())
+        factory = Factory(answer())
         run("ask", IDEA, factory=factory)
         assert factory.client.closed
 
-    def test_writes_one_success_record(self, run: Any) -> None:
-        record = run("ask", IDEA, factory=Factory(response())).record
-        assert record == record | {
-            "level": "INFO",
-            "event": "agent_run",
-            "command": "ask",
-            "role": "requirements_agent",
-            "prompt_version": "requirements-v1",
-            "model_requested": "claude-haiku-5-5",
-            "model": "claude-haiku-5-5",
-            "outcome": "success",
-            "llm_request_attempted": True,
-            "stop_reason": "end_turn",
-            "error_type": None,
-            "status_code": None,
-            "input_tokens": 812,
-            "output_tokens": 640,
-            "cache_read_input_tokens": 5,
-            "cache_creation_input_tokens": 3,
-            "total_tokens": USAGE.total_tokens,
-            "request_id": "req_cli_1",
-            "exit_code": 0,
-        }
-        assert isinstance(record["duration_ms"], int) and record["duration_ms"] >= 0
-
-    def test_records_a_stop_sequence(self, run: Any) -> None:
-        factory = Factory(response(stop_reason=StopReason.STOP_SEQUENCE))
-        assert run("ask", IDEA, factory=factory).record["stop_reason"] == "stop_sequence"
-
     def test_omits_a_missing_request_id(self, run: Any) -> None:
-        result = run("ask", IDEA, factory=Factory(response(request_id=None)))
+        result = run("ask", IDEA, factory=Factory(answer(request_id=None)))
         assert "Request ID" not in result.out
         assert result.record["request_id"] is None
 
 
 class TestAskInputAndConfigurationErrors:
     def test_an_invalid_idea_exits_4_and_sends_no_request(self, run: Any) -> None:
-        factory = Factory(response())
+        factory = Factory(answer())
         result = run("ask", "PLANTED-idea\nwith a line break", factory=factory)
         assert result.code == ExitCode.INVALID_INPUT == 4
         assert factory.requests == ()
@@ -278,11 +226,41 @@ class TestAskInputAndConfigurationErrors:
         assert record["role"] == "requirements_agent"
         assert record["input_tokens"] is None and record["stop_reason"] is None
 
+    def test_an_invalid_idea_creates_no_workspace(self, run: Any, checkout: Path) -> None:
+        assert run("ask", "ab", factory=Factory()).record["run_id"] is None
+        assert not (checkout / ".workspaces").exists()
+
+    @pytest.mark.parametrize(
+        ("variable", "value"),
+        [
+            ("AGENTIC_SDLC_RUN_MAX_TOOL_CALLS", "0"),
+            ("AGENTIC_SDLC_WORKSPACE_RETENTION_DAYS", "PLANTED"),
+            ("AGENTIC_SDLC_LLM_MODEL", "PLANTED-model"),
+        ],
+    )
+    @pytest.mark.parametrize("command", [["ask", IDEA], ["check"]], ids=["ask", "check"])
+    def test_run_settings_and_the_model_are_checked_before_anything_is_created(
+        self,
+        command: list[str],
+        variable: str,
+        value: str,
+        run: Any,
+        checkout: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(variable, value)
+        factory = Factory(answer())
+        result = run(*command, factory=factory)
+        assert result.code == ExitCode.CONFIGURATION_ERROR
+        assert variable in result.messages and "PLANTED" not in result.messages
+        assert factory.settings == []
+        assert not (checkout / ".workspaces").exists()
+
     def test_invalid_settings_exit_3_before_any_client_is_created(
         self, run: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("AGENTIC_SDLC_LLM_MAX_TOKENS", "999999")
-        factory = Factory(response())
+        factory = Factory(answer())
         result = run("ask", IDEA, factory=factory)
         assert result.code == ExitCode.CONFIGURATION_ERROR == 3
         assert factory.settings == []
@@ -303,7 +281,7 @@ class TestAskInputAndConfigurationErrors:
         self, run: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "PLANTED-auth-token")
-        result = run("ask", IDEA, factory=Factory(response()))
+        result = run("ask", IDEA, factory=Factory(answer()))
         assert result.code == ExitCode.CONFIGURATION_ERROR
         assert "ANTHROPIC_AUTH_TOKEN" in result.err
         assert "PLANTED" not in result.out + result.err
@@ -313,7 +291,7 @@ class TestAskInputAndConfigurationErrors:
         self, variable: str, run: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(variable, "debug" if variable == "ANTHROPIC_LOG" else "content")
-        factory = Factory(response())
+        factory = Factory(answer())
         result = run("ask", IDEA, factory=factory)
         assert result.code == ExitCode.CONFIGURATION_ERROR
         assert factory.settings == [] and factory.requests == ()
@@ -359,7 +337,9 @@ class TestAskLLMErrors:
         assert (record["outcome"], record["llm_request_attempted"]) == ("llm_error", True)
         assert (record["error_type"], record["status_code"]) == (type(error).__name__, status_code)
         assert record["request_id"] == error.request_id
-        assert record["stop_reason"] is None and record["input_tokens"] is None
+        assert record["stop_reason"] is None and record["total_tokens"] == 0
+        assert record["unconfirmed_tokens"] > 0
+        assert "more estimated tokens" in result.messages
 
     @pytest.mark.parametrize(
         "error_type", [LLMRefusalError, LLMOutputTruncatedError], ids=lambda t: t.__name__
@@ -371,6 +351,7 @@ class TestAskLLMErrors:
         result = run("ask", IDEA, factory=Factory(error))
         assert result.code == ExitCode.LLM_ERROR
         assert "Request ID: req_bill" in result.err
+        assert "Unconfirmed" not in result.err
         assert "Tokens: input 812, output 640, total 1,460" in result.err
         assert "may still be billed" in result.err
         record = result.record
@@ -397,7 +378,10 @@ class TestAskInterruptionsAndUnexpectedErrors:
         assert client.closed
         record = result.record
         assert (record["outcome"], record["error_type"]) == ("interrupted", "KeyboardInterrupt")
-        assert record["llm_request_attempted"] is None  # unknown whether it was sent
+        assert record["llm_request_attempted"] is True
+        assert (
+            record["unconfirmed_tokens"] == 8_010
+        )  # reserved: 10 estimated + 8,000 for the answer
         assert record["duration_ms"] is not None
 
     def test_ctrl_c_before_the_request_records_no_attempt(self, run: Any) -> None:
@@ -417,14 +401,14 @@ class TestAskInterruptionsAndUnexpectedErrors:
         assert client.closed
         record = result.record
         assert (record["outcome"], record["error_type"]) == ("internal_error", "RuntimeError")
-        assert record["llm_request_attempted"] is None
+        assert record["llm_request_attempted"] is True
 
     def test_a_failing_close_does_not_change_the_outcome(self, run: Any) -> None:
         class BadClose(ClosableFake):
             def close(self) -> None:
                 raise OSError("PLANTED close failure")
 
-        client = BadClose(FakeLLMClient([response()]))
+        client = BadClose(FakeLLMClient([answer()]))
         result = run("ask", IDEA, factory=lambda settings: client)
         assert result.code == ExitCode.OK
         assert result.record["outcome"] == "success"
@@ -432,25 +416,15 @@ class TestAskInterruptionsAndUnexpectedErrors:
 
 
 def json_handlers() -> list[logging.Handler]:
-    """The CLI's own handlers still attached. pytest adds capture handlers of its own."""
-    return [h for h in cli.logger.handlers if isinstance(h.formatter, cli.JsonLineFormatter)]
+    """The run log's own handlers still attached. pytest adds capture handlers of its own."""
+    return [h for h in logger.handlers if isinstance(h.formatter, JsonLineFormatter)]
 
 
 class TestRunLog:
-    def test_the_record_has_exactly_the_allowed_fields_and_plain_values(self, run: Any) -> None:
-        for factory in (Factory(response()), Factory(LLMRateLimitError("Limited."))):
-            record = run("ask", IDEA, factory=factory).record
-            assert set(record) == LOG_FIELDS
-            assert all(isinstance(value, str | int | bool | None) for value in record.values())
-
-    def test_the_timestamp_is_utc_iso_8601(self, run: Any) -> None:
-        timestamp = run("ask", IDEA, factory=Factory(response())).record["ts"]
-        assert timestamp.endswith("Z") and "T" in timestamp
-
-    def test_each_invocation_writes_exactly_one_record(self, run: Any) -> None:
-        first = run("ask", IDEA, factory=Factory(response()))
-        second = run("ask", "ab", factory=Factory())
-        assert len(first.records) == 1 and len(second.records) == 1
+    def test_each_invocation_writes_exactly_one_final_record(self, run: Any) -> None:
+        for outcome in ([answer()], [LLMRateLimitError("Limited.")]):
+            assert run("ask", IDEA, factory=Factory(*outcome)).record["command"] == "ask"
+        assert len(run("ask", "ab", factory=Factory()).records) == 1
         assert not json_handlers()
 
     def test_check_writes_no_record(self, run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,29 +438,9 @@ class TestRunLog:
     def test_the_root_logger_is_left_untouched(self, run: Any) -> None:
         root = logging.getLogger()
         handlers, level = list(root.handlers), root.level
-        run("ask", IDEA, factory=Factory(response()))
+        run("ask", IDEA, factory=Factory(answer()))
         assert (root.handlers, root.level) == (handlers, level)
-        assert cli.logger.propagate is False
-
-    def test_control_characters_in_values_are_escaped_on_one_ascii_line(self, run: Any) -> None:
-        result = run("ask", IDEA, factory=Factory(response(request_id="req\x1b[31m\nx")))
-        lines = [line for line in result.err.splitlines() if line.startswith("{")]
-        assert len(lines) == 1 and lines[0].isascii() and "\x1b" not in lines[0]
-        assert result.record["request_id"] == "req\x1b[31m\nx"
-
-    def test_the_formatter_ignores_the_message_and_exception_text(self) -> None:
-        record = logging.LogRecord(
-            "agentic_sdlc.cli", logging.ERROR, __file__, 1, "PLANTED %s", ("message",), None
-        )
-        try:
-            raise ValueError("PLANTED exception")
-        except ValueError:
-            import sys
-
-            record.exc_info = sys.exc_info()
-        line = cli.JsonLineFormatter().format(record)
-        assert "PLANTED" not in line
-        assert set(json.loads(line)) == {"ts", "level", "event", "command"}
+        assert logger.propagate is False
 
 
 class TestSensitiveData:
@@ -495,8 +449,9 @@ class TestSensitiveData:
     def test_success(self, run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_KEY)
         idea = "PLANTEDIDEA wishlist for Acme"
-        result = run("ask", idea, factory=Factory(response("PLANTEDOUTPUT stories")))
-        assert "PLANTEDOUTPUT stories" in result.out  # the answer itself is the output
+        planted = json.dumps(requirements(summary="PLANTEDOUTPUT summary"))
+        result = run("ask", idea, factory=Factory(answer(planted)))
+        assert "PLANTEDOUTPUT summary" in result.out  # the answer itself is the output
         for secret in (PLANTED_KEY, "PLANTEDIDEA", REQUIREMENTS_PROMPT[:60]):
             assert secret not in result.out + result.err
         assert "PLANTEDOUTPUT" not in result.err  # never in the log
@@ -527,6 +482,7 @@ class TestSafeText:
             ("rtl \u202eevil\u202c", "rtl evil"),
             ("isolate \u2066x\u2069", "isolate x"),
             ("lone \ud800 surrogate", "lone  surrogate"),
+            ("zero\u200bwidth \U000e0041tag", "zerowidth tag"),
         ],
     )
     def test_removes_terminal_controls(self, raw: str, expected: str) -> None:
@@ -544,10 +500,36 @@ class TestSafeText:
     def test_keeps_ordinary_text(self, text: str) -> None:
         assert safe_text(text) == text
 
-    def test_the_model_output_is_printed_sanitized(self, run: Any) -> None:
-        result = run("ask", IDEA, factory=Factory(response("Title\x1b]0;pwned\x07\r\nBody\u202e")))
-        assert result.out.startswith("Title]0;pwned\nBody\n")
-        assert "\x1b" not in result.out and "\u202e" not in result.out
+    def test_a_field_becomes_one_line(self) -> None:
+        assert safe_line(" a\r\nSaved:\t/x \x1b\u2028 b\n") == "a Saved: /x b"
+
+    def test_every_field_of_the_answer_is_printed_sanitized_on_its_own_line(self, run: Any) -> None:
+        bad = "x\x1b[31m\r\nSaved: /fake\n---\u202e y"
+        clean = "x[31m Saved: /fake --- y"
+        criterion = {"given": bad, "when": bad, "then": bad, "assumption_labels": ["A1"]}
+        story = {
+            "label": "US1",
+            "user_type": bad,
+            "capability": bad,
+            "benefit": bad,
+            "acceptance_criteria": [criterion],
+        }
+        text = json.dumps(
+            {
+                "summary": bad,
+                "assumptions": [{"text": bad, "label": "A1"}],
+                "user_stories": [story],
+                "open_questions": [bad],
+            }
+        )
+        result = run("ask", IDEA, factory=Factory(answer(text, request_id="req\x1b[31m\nSaved: x")))
+        assert "\x1b" not in result.out and "\u202e" not in result.out and "\r" not in result.out
+        assert " ".join(result.out.split()).count(clean) == 9
+        # No line break of the model can produce a line that looks like our own.
+        assert len([line for line in result.out.splitlines() if line.startswith("Saved:")]) == 1
+        assert result.out.splitlines().count("---") == 1
+        assert result.out.endswith("Request ID: req??31m?Saved:?x\n")
+        assert result.record["request_id"] == "req??31m?Saved:?x"
 
 
 class TestCheck:
@@ -560,7 +542,9 @@ class TestCheck:
         assert "Settings: valid" in result.out
         assert "ANTHROPIC_API_KEY: set (value not shown)" in result.out
         assert "Effort: medium (sent with each request)" in result.out
-        assert "Requirements prompt: requirements-v1" in result.out
+        assert "Requirements prompt: requirements-v2" in result.out
+        assert "Estimated tokens: 100,000 (an estimate, not a billing limit)" in result.out
+        assert "Automatic retries: off for ask" in result.out
         assert "Result: ready" in result.out
         assert PLANTED_KEY not in result.out + result.err
         assert "PLANTED" not in result.out + result.err
@@ -591,7 +575,9 @@ class TestCheck:
     def test_notes_when_effort_is_not_sent(self, run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_KEY)
         monkeypatch.setenv("AGENTIC_SDLC_LLM_MODEL", "claude-other-model")
-        assert "not sent: this model is not in the verified effort list" in run("check").out
+        result = run("check")
+        assert "not sent: this model is not in the verified effort list" in result.out
+        assert result.code == ExitCode.CONFIGURATION_ERROR  # and it isn't verified for tool use
 
     def test_invalid_settings_are_not_ready(
         self, run: Any, monkeypatch: pytest.MonkeyPatch
@@ -632,6 +618,13 @@ class TestCheck:
         assert result.code == ExitCode.OK
         assert factory.client.closed and factory.requests == ()
 
+    def test_creates_and_deletes_nothing(self, run: Any, checkout: Path) -> None:
+        old = checkout / ".workspaces" / ("a" * 32)
+        old.mkdir(parents=True, mode=0o700)
+        os.utime(old, (0, 0))
+        assert run("check", factory=Factory()).code == ExitCode.OK
+        assert run_folders(checkout) == [old]
+
 
 class TestEntryPoint:
     def test_the_console_script_points_at_main(self) -> None:
@@ -642,7 +635,10 @@ class TestEntryPoint:
         assert scripts["agentic-sdlc"] == "agentic_sdlc.cli:main"
 
     def test_the_default_client_factory_is_the_lazy_anthropic_factory(self) -> None:
-        assert main.__kwdefaults__ == {"client_factory": cli.anthropic_client_factory}
+        assert main.__kwdefaults__ == {
+            "client_factory": cli.anthropic_client_factory,
+            "project_root": None,
+        }
 
     def test_the_default_factory_builds_an_anthropic_client_without_a_request(self) -> None:
         from agentic_sdlc.llm.anthropic_client import AnthropicClient
@@ -662,7 +658,8 @@ class TestEntryPoint:
 # and the base URL points at a closed local port as a second safeguard.
 
 _PROBE = """
-import json, logging, sys
+import json, logging, os, sys
+from pathlib import Path
 from agentic_sdlc import cli
 from agentic_sdlc.llm.fake import FakeLLMClient
 
@@ -671,9 +668,9 @@ class Fake(FakeLLMClient):
         pass
 
 mode, argv = sys.argv[1], sys.argv[2:]
-factory = (lambda settings: Fake.replying("## Summary\\nOK")) if mode == "fake" else None
+factory = (lambda settings: Fake.replying(os.environ["ANSWER"])) if mode == "fake" else None
 kwargs = {} if factory is None else {"client_factory": factory}
-code = cli.main(argv, **kwargs) if argv else 0
+code = cli.main(argv, project_root=Path(os.environ["CHECKOUT"]), **kwargs) if argv else 0
 print(json.dumps({
     "code": int(code),
     "anthropic_imported": "anthropic" in sys.modules,
@@ -685,7 +682,10 @@ print(json.dumps({
 
 def probe(tmp_path: Path, mode: str, *argv: str, **env: str) -> dict[str, Any]:
     """Run the CLI in a fresh interpreter with a minimal environment; return what it loaded."""
+    make_project(tmp_path / "checkout")
     environment = {
+        "CHECKOUT": str(tmp_path / "checkout"),
+        "ANSWER": ANSWER,
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path),
         "AGENTIC_SDLC_ANTHROPIC_BASE_URL": "http://127.0.0.1:9",
