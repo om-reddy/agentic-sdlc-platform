@@ -12,7 +12,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | ✅ Done | Merged with passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14). Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
-| 4 | Workflow orchestration and state | ⬜ Not started | SQLite schema and repository already exist (Stage 1B) |
+| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted); nothing is implemented yet |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
 | 7 | Human approval gates and security | ⬜ Not started | |
@@ -52,6 +52,7 @@ Order of work: Stage 1 (foundation, completed during Stage 2) → **Stage 1B (de
 | Implementation order | Dashboard first (Stage 1B), then live agents | [ADR-0006](adr/0006-dashboard-first-sequence.md) |
 | Agent framework | None initially; agents, tools and orchestration are built directly on the Anthropic SDK | [ADR-0008](adr/0008-llm-client-without-agent-framework.md) |
 | Agent tools and sandbox | Our own bounded tool-use loop; read-only tools on a disposable project copy; validated output saved by the application | [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md) |
+| Workflow orchestration | A sequential orchestrator with run state in SQLite, resumed by a person; live runs visible read-only on localhost | [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) |
 | Continuous integration | GitHub Actions: quality checks and dependency audit, delivered early in Stage 1B, Milestone G | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Public demo hosting | Paid Render web service, native Python runtime, deployed from `main` after CI passes, with a custom domain | [ADR-0007](adr/0007-render-free-web-service-deployment.md), [ADR-0010](adr/0010-paid-instance-and-custom-domain.md) |
 | Sample project | Fictional Acme Bookstore, with the wishlist feature as the running example | This roadmap |
@@ -245,17 +246,19 @@ completed the stage.
 **Objective:** Run the existing requirements agent inside a defined, persistent workflow that can recover from failure. No new agents are added in this stage.
 
 **What we will build:**
-1. An orchestrator that runs an explicit, ordered workflow around the requirements agent: intake (validate the feature request) → requirements (agent) → validate and save (check the structured output and store it as a run artifact).
+1. An orchestrator that runs an explicit, ordered workflow around the requirements agent: intake (validate the feature request) → requirements (agent). Completing the requirements step stores its validated output as a run artifact in the same transaction, so saving is not a separate step.
 2. A `RunState` Pydantic model: run ID, current step, step outputs, status and timestamps.
-3. Persistence in SQLite (Python standard library).
+3. Persistence in SQLite (Python standard library): a private database for live runs, separate from the demo, with a token budget for the whole run.
 4. CLI commands: `run`, `resume <run-id>` and `runs list`.
 5. Step contracts: each step declares its input and output models, so later stages can add steps without changing existing ones.
+6. Token accounting for each attempt that doesn't depend on logging, and keeps measured usage and conservative charges apart.
+7. Read-only live runs in the local dashboard, using the existing pages: demo data stays the default, live mode is opt-in, works only on localhost and is refused on Render.
 
 **Key concepts:** deterministic workflows vs. autonomous agents, state machines, persistence, resumability and idempotency, typed step contracts, basic SQL.
 
-**Demonstration:** start a wishlist run, stop it partway through, then resume it from the saved step. `runs list` shows the history and status of each run.
+**Demonstration:** start a wishlist run, stop it partway through, then resume it from the saved step. `runs list` shows the history and status of each run, and `agentic-sdlc-web --live` shows the same run in the local dashboard.
 
-**Definition of done:** an interrupted run resumes without repeating finished steps; state survives restarts; the workflow is designed so new steps can be added in Stage 5; an ADR records the orchestration approach (storage is already decided in ADR-0002).
+**Definition of done:** an interrupted run resumes without repeating steps stored as completed; state survives restarts; no paid model request is repeated automatically; the public site can't show live runs, and the dashboard can't change them; the workflow is designed so new steps can be added in Stage 5; an ADR records the orchestration approach (storage is already decided in ADR-0002).
 
 ---
 
