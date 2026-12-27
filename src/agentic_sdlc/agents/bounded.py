@@ -4,7 +4,7 @@ The model decides *what* to look at. This module decides *how far* it can go: ho
 tool calls, tokens and seconds a run may use, when tools are switched off, and whether an answer is
 acceptable. Every run ends: with a valid answer, or with one typed error.
 
-``SDLCBaseAgent`` remains the base class for agents that send one request and use no tools.
+It is the only base class for agents (ADR-0011).
 """
 
 import json

@@ -82,7 +82,6 @@ def test_the_rule_rejects_providers_the_adapter_and_other_application_packages(
 def test_the_package_has_the_expected_modules() -> None:
     assert [path.name for path in AGENT_MODULES] == [
         "__init__.py",
-        "base.py",
         "bounded.py",
         "errors.py",
         "models.py",
