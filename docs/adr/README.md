@@ -16,6 +16,7 @@ are accepted; a later decision that changes one supersedes it with a new record.
 | [0008](0008-llm-client-without-agent-framework.md) | Provider-neutral LLM client on the Anthropic SDK, without an agent framework | Accepted |
 | [0009](0009-tool-use-loop-and-workspace-sandbox.md) | Tool-use loop, structured output and workspace sandbox | Accepted |
 | [0010](0010-paid-instance-and-custom-domain.md) | Paid Render instance and a custom domain for the public demo | Accepted |
+| [0011](0011-workflow-orchestration-and-run-state.md) | Sequential workflow orchestration with persistent run state and a run-wide token budget | Accepted |
 
 Decisions planned in [the roadmap](../roadmap.md), such as the observability design, will
 receive the next free numbers when they are made.
