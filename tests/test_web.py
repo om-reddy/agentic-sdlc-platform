@@ -10,14 +10,15 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from agentic_sdlc.demo.seed import DEFAULT_RUN_COUNT, reference_end
-from agentic_sdlc.domain.models import ExecutionMode
+from agentic_sdlc.domain.models import ExecutionMode, RunStatus, StageStatus
 from agentic_sdlc.storage.database import connect
 from agentic_sdlc.storage.repository import WorkflowRepository
+from agentic_sdlc.storage.schema import DatabaseKind, UnsupportedDatabaseError, open_database
 from agentic_sdlc.web.app import create_app
 from agentic_sdlc.web.security import SECURITY_HEADERS
 from agentic_sdlc.web.settings import WebSettings
 from agentic_sdlc.web.templating import environment
-from factories import FIXED_DATE, make_run_detail
+from factories import FIXED_DATE
 
 BANNER = "Demo data: synthetic runs for a fictional company."
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
@@ -174,23 +175,24 @@ class TestDemoDatabase:
                 pass
         assert count_runs(settings.database_path) == DEFAULT_RUN_COUNT
 
-    def test_startup_preserves_live_records(self, settings: WebSettings) -> None:
-        conn = connect(settings.database_path)
-        try:
-            from agentic_sdlc.storage.schema import initialize_schema
+    @pytest.mark.parametrize("seed_demo_data", [True, False])
+    def test_startup_refuses_a_live_database(
+        self, settings: WebSettings, seed_demo_data: bool
+    ) -> None:
+        open_database(settings.database_path, DatabaseKind.LIVE).close()
+        before = settings.database_path.read_bytes()
+        app = create_app(settings.model_copy(update={"seed_demo_data": seed_demo_data}))
+        with pytest.raises(UnsupportedDatabaseError, match="not a demo database"), TestClient(app):
+            pass
+        assert settings.database_path.read_bytes() == before
 
-            initialize_schema(conn)
-            live = make_run_detail("run_live")
-            repo = WorkflowRepository(conn)
-            repo.add_feature_request(live.feature_request)
-            repo.save_run(live)
-        finally:
-            conn.close()
-
-        with TestClient(create_app(settings)) as client:
-            assert "32 simulated, 1 live" in client.get("/").text  # shown on the overview
-
-        assert count_runs(settings.database_path, ExecutionMode.LIVE) == 1
+    def test_new_states_have_labels_but_no_public_filter(self, client: TestClient) -> None:
+        macros = environment.get_template("_macros.html").module
+        assert "Paused" in macros.run_status_badge(RunStatus.PAUSED)  # type: ignore[attr-defined]
+        badge = macros.stage_status_badge(StageStatus.INTERRUPTED)  # type: ignore[attr-defined]
+        assert "Interrupted" in badge
+        assert "bg-amber" in macros.stage_dot_class(StageStatus.INTERRUPTED)  # type: ignore[attr-defined]
+        assert 'value="paused"' not in client.get("/runs").text
 
     def test_seeding_can_be_disabled(self, tmp_path: Path) -> None:
         settings = WebSettings(

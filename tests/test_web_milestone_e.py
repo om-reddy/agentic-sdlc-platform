@@ -7,10 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agentic_sdlc.demo.seed import generate_demo_data, reference_end
-from agentic_sdlc.domain.models import ArtifactType, ExecutionMode, Stage
+from agentic_sdlc.domain.models import ArtifactType, Stage
 from agentic_sdlc.storage.database import connect
 from agentic_sdlc.storage.repository import WorkflowRepository
-from agentic_sdlc.storage.schema import initialize_schema
+from agentic_sdlc.storage.schema import DatabaseKind, initialize_schema
 from agentic_sdlc.web.app import create_app
 from agentic_sdlc.web.security import SECURITY_HEADERS
 from agentic_sdlc.web.settings import WebSettings
@@ -228,9 +228,9 @@ class TestUntrustedContentIsEscaped:
     @pytest.fixture
     def hostile_client(self, settings: WebSettings) -> TestClient:
         conn = connect(settings.database_path)
-        initialize_schema(conn)
+        initialize_schema(conn, DatabaseKind.DEMO)
         repo = WorkflowRepository(conn)
-        detail = make_run_detail("run_live_x", mode=ExecutionMode.LIVE)
+        detail = make_run_detail("run_hostile")
         hostile = (
             detail.artifacts[0].model_copy(update={"id": "art_hostile", "content": self.PAYLOAD}),
             detail.artifacts[0].model_copy(
@@ -245,7 +245,8 @@ class TestUntrustedContentIsEscaped:
         repo.add_feature_request(detail.feature_request)
         repo.save_run(detail.model_copy(update={"artifacts": hostile}))
         conn.close()
-        return TestClient(create_app(settings))
+        # Seeding would replace these simulated records at startup.
+        return TestClient(create_app(settings.model_copy(update={"seed_demo_data": False})))
 
     @pytest.mark.parametrize("artifact_id", ["art_hostile", "art_hostile_diff"])
     def test_content_and_title_are_escaped(
@@ -260,7 +261,7 @@ class TestUntrustedContentIsEscaped:
 
     def test_list_and_run_pages_escape_titles_too(self, hostile_client: TestClient) -> None:
         with hostile_client as client:
-            for path in ("/artifacts?run=run_live_x", "/runs/run_live_x"):
+            for path in ("/artifacts?run=run_hostile", "/runs/run_hostile"):
                 html = client.get(path).text
                 assert '<b onmouseover="x">' not in html, path
                 assert "&lt;b onmouseover=" in html, path

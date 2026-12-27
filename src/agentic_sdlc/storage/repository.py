@@ -6,6 +6,10 @@ come only from this module's constants and the domain models' field names.
 
 Transactions: each public write method is atomic. ``with self._conn:`` commits when the
 block succeeds and rolls everything back if any statement fails.
+
+Live records: this class can read them, but writes only simulated records, and only to a demo
+database. Changes to live runs belong to the run store (ADR-0011), so there is one place that
+applies their rules.
 """
 
 import sqlite3
@@ -30,6 +34,7 @@ from agentic_sdlc.domain.models import (
     StageStatus,
     WorkflowRun,
 )
+from agentic_sdlc.storage.schema import DatabaseKind, database_kind
 
 
 def _placeholders(values: Sequence[object]) -> str:
@@ -53,45 +58,46 @@ class WorkflowRepository:
     # ----- Writes -------------------------------------------------------------------------
 
     def add_feature_request(self, feature_request: FeatureRequest) -> None:
-        """Store a new feature request."""
+        """Store a new simulated feature request."""
+        self._require_demo(feature_request.execution_mode)
         with self._conn:
             self._insert("feature_requests", feature_request)
 
     def save_run(self, detail: RunDetail) -> None:
-        """Store a run and all of its related records in one transaction.
+        """Store a simulated run and all of its related records in one transaction.
 
         The run's feature request must already be stored (enforced by a foreign key).
         """
+        self._require_demo(detail.run.execution_mode)
         with self._conn:
             self._insert_run_detail(detail)
 
     def replace_simulated_data(
         self, feature_requests: Sequence[FeatureRequest], runs: Sequence[RunDetail]
     ) -> None:
-        """Atomically replace all simulated records. Live records are never touched.
+        """Atomically replace all simulated records of a demo database.
 
         Deleting the old simulated data first is what makes seeding repeatable without
         creating duplicates. If anything fails, the database is left exactly as it was.
         """
-        if any(fr.execution_mode is not ExecutionMode.SIMULATED for fr in feature_requests):
-            raise ValueError("replace_simulated_data accepts only simulated feature requests")
-        if any(d.run.execution_mode is not ExecutionMode.SIMULATED for d in runs):
-            raise ValueError("replace_simulated_data accepts only simulated runs")
-
+        self._require_demo(
+            *(fr.execution_mode for fr in feature_requests), *(d.run.execution_mode for d in runs)
+        )
         with self._conn:
-            self._delete_by_mode(ExecutionMode.SIMULATED)
+            self._delete_simulated()
             for feature_request in feature_requests:
                 self._insert("feature_requests", feature_request)
             for detail in runs:
                 self._insert_run_detail(detail)
 
-    def delete_by_execution_mode(self, mode: ExecutionMode) -> int:
-        """Delete all runs (with their records) and feature requests of one mode.
+    def delete_simulated_data(self) -> int:
+        """Delete all simulated runs (with their records) and feature requests.
 
         Returns the number of runs deleted.
         """
+        self._require_demo()
         with self._conn:
-            return self._delete_by_mode(mode)
+            return self._delete_simulated()
 
     # ----- Reads --------------------------------------------------------------------------
 
@@ -301,6 +307,13 @@ class WorkflowRepository:
 
     # ----- Internal helpers (no commits; callers own the transaction) ---------------------
 
+    def _require_demo(self, *modes: ExecutionMode) -> None:
+        """Refuse to write anything but simulated records to a demo database."""
+        if any(mode is not ExecutionMode.SIMULATED for mode in modes):
+            raise ValueError("WorkflowRepository writes only simulated records")
+        if database_kind(self._conn) is not DatabaseKind.DEMO:
+            raise ValueError("WorkflowRepository writes only to a demo database")
+
     def _insert(self, table: str, record: BaseModel) -> None:
         # mode="json" converts enums to their text values and datetimes to ISO 8601 text.
         row = record.model_dump(mode="json")
@@ -374,12 +387,12 @@ class WorkflowRepository:
             params.append(run_id)
         return (f" WHERE {' AND '.join(clauses)}" if clauses else ""), params
 
-    def _delete_by_mode(self, mode: ExecutionMode) -> int:
+    def _delete_simulated(self) -> int:
         # Deleting runs also deletes their child records (ON DELETE CASCADE).
         deleted = self._conn.execute(
-            "DELETE FROM workflow_runs WHERE execution_mode = ?", (mode.value,)
+            "DELETE FROM workflow_runs WHERE execution_mode = 'simulated'"
         ).rowcount
-        self._conn.execute("DELETE FROM feature_requests WHERE execution_mode = ?", (mode.value,))
+        self._conn.execute("DELETE FROM feature_requests WHERE execution_mode = 'simulated'")
         return deleted
 
     def _fetch_one[M: BaseModel](

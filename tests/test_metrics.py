@@ -10,6 +10,7 @@ from agentic_sdlc.domain.models import (
     ApprovalDecision,
     ApprovalOutcome,
     ExecutionMode,
+    RunFailureReason,
     RunStatus,
     Stage,
     StageExecution,
@@ -27,7 +28,9 @@ from agentic_sdlc.services.metrics import (
     rework_rate,
     status_breakdown,
     success_rate,
+    total_cost,
 )
+from factories import T0, make_live_run
 
 DAY = date(2026, 12, 10)
 NOON = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
@@ -40,7 +43,7 @@ def run(
     started: datetime = NOON,
     hours: float = 1.0,
     cost: float = 0.10,
-    mode: ExecutionMode = ExecutionMode.LIVE,
+    mode: ExecutionMode = ExecutionMode.SIMULATED,
 ) -> WorkflowRun:
     return WorkflowRun(
         id=run_id,
@@ -60,7 +63,7 @@ def stage(run_id: str, stage_name: Stage, attempt: int = 1, started: bool = True
         stage=stage_name,
         status=StageStatus.SUCCEEDED if started else StageStatus.SKIPPED,
         agent_role=AgentRole.REVIEW,
-        execution_mode=ExecutionMode.LIVE,
+        execution_mode=ExecutionMode.SIMULATED,
         attempt=attempt,
         started_at=NOON if started else None,
         finished_at=NOON + timedelta(minutes=5) if started else None,
@@ -74,7 +77,7 @@ def approval(outcome: ApprovalOutcome, n: int) -> ApprovalDecision:
         stage=Stage.DESIGN,
         outcome=outcome,
         reviewer="Engineering Lead",
-        execution_mode=ExecutionMode.LIVE,
+        execution_mode=ExecutionMode.SIMULATED,
         decided_at=NOON,
     )
 
@@ -197,6 +200,7 @@ class TestOverviewWithDemoData:
     def test_costs_and_cycle_time_are_positive(self, overview: OverviewMetrics) -> None:
         assert overview.average_cost_per_run is not None
         assert overview.average_cost_per_run > 0
+        assert overview.total_cost is not None
         assert overview.total_cost >= overview.average_cost_per_run
         assert overview.average_cycle_time is not None
         assert overview.average_cycle_time > timedelta(0)
@@ -204,3 +208,18 @@ class TestOverviewWithDemoData:
     def test_trend_covers_14_days(self, overview: OverviewMetrics) -> None:
         assert len(overview.daily_activity) == 14
         assert overview.daily_activity[-1].day == date(2026, 12, 14)
+
+
+class TestUnknownCost:
+    """Live runs have no known cost until Stage 8. Unknown must never be shown as zero."""
+
+    def test_one_unknown_cost_makes_average_and_total_unknown(self) -> None:
+        known = run("a", RunStatus.SUCCEEDED, cost=0.10)
+        reason = RunFailureReason.BUDGET_EXHAUSTED
+        unknown = make_live_run(status=RunStatus.FAILED, finished_at=T0, failure_reason=reason)
+        assert average_cost_per_run([known, unknown]) is None
+        assert total_cost([known, unknown]) is None
+
+    def test_no_runs_cost_nothing(self) -> None:
+        assert total_cost([]) == 0
+        assert average_cost_per_run([]) is None
