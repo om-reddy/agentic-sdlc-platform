@@ -35,7 +35,8 @@ def runs_list(
             "page_title": "Workflow runs",
             "active_nav": "runs",
             "page": page,
-            "statuses": list(RunStatus),
+            # Only live runs can be paused, and this dashboard shows simulated ones.
+            "statuses": [s for s in RunStatus if s is not RunStatus.PAUSED],
             "results_target": RESULTS_TARGET,
         },
     )

@@ -54,8 +54,8 @@ models are shared by every layer.
 
 | Layer | Package | Responsibility |
 |---|---|---|
-| Domain | `agentic_sdlc.domain` | Immutable Pydantic models and enums for feature requests, runs, stage executions, agent events, approval decisions and artifacts (`models.py`). Structured requirements with strict validation: `Requirements`, `UserStory`, `AcceptanceCriterion` and `Assumption` (`requirements.py`), returned by `RequirementsAgent`; see [Requirements traceability](#requirements-traceability). No I/O. |
-| Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema and versioning (`schema.py`), and `WorkflowRepository` (`repository.py`), the only module that contains SQL. |
+| Domain | `agentic_sdlc.domain` | Immutable Pydantic models and enums for feature requests, runs, stage executions, agent events, approval decisions, artifacts and their links (`models.py`). The allowed state changes of live runs and attempts (`transitions.py`). Structured requirements with strict validation: `Requirements`, `UserStory`, `AcceptanceCriterion` and `Assumption` (`requirements.py`), returned by `RequirementsAgent`; see [Requirements traceability](#requirements-traceability). No I/O. |
+| Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema, versioning and safe creation (`schema.py`), database rules (`triggers.py`), and `WorkflowRepository` (`repository.py`), which contains all queries. |
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
@@ -97,40 +97,220 @@ Pydantic, and only the tools package and the CLI use it, which tests also enforc
 
 At startup, the application's lifespan handler creates the schema if needed and, unless
 disabled, replaces all simulated records with freshly generated data dated relative to the
-current UTC date. Live records are never touched.
+current UTC date. It accepts only a demo database: a live one is refused and not changed.
 
 ## Database and repository design
 
-Six tables mirror the domain models, with column names equal to model field names:
+One schema serves simulated and live runs, in separate files. Column names equal the domain
+models' field names. The design is recorded in
+[ADR-0011](adr/0011-workflow-orchestration-and-run-state.md). Nothing writes live runs yet.
 
-| Table | Holds | Key relationships |
-|---|---|---|
-| `feature_requests` | The request a run implements | Referenced by runs |
-| `workflow_runs` | One run of the workflow: status, timing, tokens, estimated cost | `feature_request_id` |
-| `stage_executions` | One stage of one run (one row per attempt) | `run_id`, cascade delete |
-| `agent_events` | Activity log entries, with tokens and durations | `run_id`, cascade delete |
-| `approval_decisions` | Human approval gate outcomes | `run_id`, cascade delete |
-| `artifacts` | Documents and code changes produced during a run | `run_id`, cascade delete |
+```mermaid
+erDiagram
+    feature_requests ||--o{ workflow_runs : "requested by"
+    workflow_runs ||--o{ stage_executions : "has attempts"
+    workflow_runs ||--o{ agent_events : "logs"
+    workflow_runs ||--o{ approval_decisions : "records"
+    workflow_runs ||--o{ artifacts : "contains"
+    stage_executions |o--o{ artifacts : "produces"
+    artifacts ||--o{ artifact_links : "is parent in"
+    artifacts ||--o{ artifact_links : "is child in"
+
+    feature_requests {
+        text id PK
+        text execution_mode
+    }
+    workflow_runs {
+        text id PK
+        text feature_request_id FK
+        text status
+        text workflow_version
+        int max_attempts_per_step
+        int token_budget
+        int min_output_tokens
+        text failure_reason
+    }
+    stage_executions {
+        text id PK
+        text run_id FK
+        text stage
+        int attempt
+        text status
+        text trigger_kind
+        text workspace_id UK
+        int allowance_tokens
+        int open_reserved_tokens
+        int charged_tokens
+        text charge_basis
+        text error_code
+    }
+    artifacts {
+        text id PK
+        text run_id FK
+        text feature_request_id FK
+        text execution_id FK
+        int content_version
+        text schema_version
+        text content_sha256
+    }
+    artifact_links {
+        text child_id PK, FK
+        text parent_id PK, FK
+        text relation PK
+    }
+```
 
 - Enum columns have `CHECK` constraints generated from the domain enums.
-- Timestamps are stored as ISO 8601 text in UTC, so text comparison matches time order
-  (used by date filters).
-- The schema version is stored in `PRAGMA user_version`; an unknown version is refused.
-- Indexes cover run start time and status, and child records by run.
+- Tables are `STRICT`, so an `INTEGER` column can't hold 5.5 or text. This needs SQLite 3.37 or
+  newer (2021), which `connect()` checks.
+- Children refer to their run's ID **and** execution mode, so the modes can't mix in one run.
+- Timestamps are stored as ISO 8601 text in UTC, which date filters and sorting compare. Decimals
+  are optional today, so two times within the same second may sort wrongly.
 - Repository writes are atomic (`with conn:`). `replace_simulated_data` deletes and
   re-inserts all simulated records in one transaction.
+- `WorkflowRepository` reads any database, but writes only simulated records, and only to a demo
+  database.
 - Every value is passed as a query parameter. `IN (...)` lists are built from one placeholder
   per value.
+- `connect()` turns foreign keys on and reads the integrity settings back, because SQLite
+  silently ignores some settings. Creating a schema checks them again.
 
 The web application only reads. Writes happen at startup (seeding) and, in the future, from
-the orchestrator.
+the run store.
+
+### Run and attempt states
+
+`domain/transitions.py` holds the allowed changes, and the database rules are generated from it.
+They apply to live runs only. Simulated runs are stored complete and never change state.
+
+| Run: from | To |
+|---|---|
+| (new) | `running` |
+| `running` | `paused`, `succeeded`, `failed` |
+| `paused` | `running`, `failed` |
+
+| Attempt: from | To |
+|---|---|
+| (new) | `running` |
+| `running` | `succeeded`, `failed`, `interrupted` |
+
+**An allowed change isn't proof that it is justified.** The database accepts `succeeded` for a
+running run in which no step has run, because it doesn't know the workflow's steps. The
+orchestrator must confirm that every step has completed.
+
+### Where each rule is enforced
+
+| Kind of rule | Example | Enforced by |
+|---|---|---|
+| One record on its own | A measured charge equals the measured usage | Pydantic model and `CHECK` |
+| One record, only in Python | A run can't finish before it started; text lengths | Pydantic model |
+| Between records | An artifact's attempt belongs to the same run and stage | Foreign keys and unique keys |
+| Over time | A finished attempt never changes | Triggers |
+| Workflow | All steps are complete, attempt numbers have no gaps, another attempt fits the budget | Orchestrator and run store (from Step 4.4) |
+
+**Where the models and the database differ on purpose.** The database repeats the rules that stored
+data depends on, not every rule of the application:
+
+| Topic | Pydantic models | Database |
+|---|---|---|
+| IDs, workflow, prompt and schema version, model | Not empty | Not empty |
+| Titles and other texts | Not empty; a title has at most 200 characters | Any text |
+| Numbers | Only integers. `True`, `5.0` and `"5"` are refused | Only integers are stored. SQLite first converts `5.0`, `"5"` and `True`, which it can't tell apart from 5 and 1 |
+| Very large integers | No upper limit | Above 2^63 - 1, Python's `sqlite3` refuses to send them |
+| Cost | Finite and not negative | The same, but SQLite stores "not a number" as `NULL`, which means unknown |
+| Time zones | Any zone, converted to UTC | Only the UTC format that the models write |
+| Order of times | A run or attempt can't end before it starts | Not checked, because the texts may have different precision |
+
+A test compares both sides with 18,000 random records, 6,000 each for runs, attempts and artifacts.
+Each changes up to three fields of a valid record to a value from a fixed list. That is a sample of
+the shared rules for single records. It doesn't prove that the two sides are equivalent, and it
+doesn't cover the differences above, feature requests, events, approvals or rules between records.
+
+**Errors.** Domain models leave rejected values out of a validation error's text and traceback.
+`ValidationError.errors()` and `.json()` still contain them, so neither may be logged.
+
+### Token accounting for each attempt
+
+**The attempts are authoritative.** Budget decisions use only the attempts' allowances and charges.
+A run's own `input_tokens` and `output_tokens` are a summary for display.
+
+
+| Field | Meaning |
+|---|---|
+| `allowance_tokens` | The most the attempt was given. Saved before any paid request, then fixed |
+| Input, output and two cache fields | Usage that the provider reported. Never decreases |
+| `open_reserved_tokens` | Reservations whose usage was never reported. Empty on a finished attempt if the totals were lost |
+| `charged_tokens`, `charge_basis` | What counts against the run's budget, `measured` or `conservative` |
+
+- A `measured` charge equals the usage and needs every reservation settled.
+- A `conservative` charge covers at least the usage plus the open reservations. If the totals were
+  lost, it also covers at least the allowance.
+- The budget left is always calculated and never stored.
+
+### Triggers
+
+A trigger is a rule in the database file that refuses a change. They protect live records from
+mistakes in our own code, not from someone who edits the file. `storage/triggers.py` defines them.
+
+| Trigger | Refuses some | Purpose |
+|---|---|---|
+| `feature_requests_right_file` | INSERT | Keeps demo and live data in separate files. One rule is enough: every run must match its feature request's mode, and every other record its run's mode. |
+| `feature_requests_no_overwrite` | INSERT | Stops INSERT OR REPLACE, which would delete the old row without a delete trigger. |
+| `feature_requests_no_update` | UPDATE | Artifacts are traced back to the request, so it must stay as it was. |
+| `feature_requests_no_delete` | DELETE | Keeps the start of every trace. |
+| `runs_no_overwrite` | INSERT | Stops INSERT OR REPLACE. |
+| `runs_initial_state` | INSERT | A live run reaches every other state through a checked change. |
+| `runs_fixed_fields` | UPDATE | Nobody can raise a run's budget or attempts after work was reserved against them. |
+| `runs_finished` | UPDATE | A result that was reported stays true. |
+| `runs_allowed_change` | UPDATE | Generated from domain/transitions.py. Allows a legal change, but doesn't confirm that the workflow is complete. |
+| `runs_no_open_attempt` | UPDATE | A stopped run can't own a running attempt. Necessary for success, but never proof of it: the orchestrator checks that every step has completed. |
+| `runs_no_delete` | DELETE | Also protects attempts and artifacts from cascading deletion. |
+| `attempts_no_overwrite` | INSERT | Stops INSERT OR REPLACE through any of the table's four unique keys. |
+| `attempts_initial_state` | INSERT | The allowance is saved before any paid request, and a finished run gets no more work. |
+| `attempts_fixed_fields` | UPDATE | The reserved allowance is what a crash is charged, so it can't be lowered later. |
+| `attempts_usage_never_drops` | UPDATE | Usage that is already known can't disappear before the charge is calculated. |
+| `attempts_finished` | UPDATE | Keeps the agent, prompt version, model and charge behind each artifact. Generated from domain/transitions.py; a CHECK limits the states a running attempt can reach. |
+| `attempts_no_delete` | DELETE | Deleting an attempt would hide its charge from the run's budget. |
+| `artifacts_no_overwrite` | INSERT | Stops INSERT OR REPLACE through any of the table's unique keys. |
+| `artifacts_open_attempt` | INSERT | Nothing can be added to a finished attempt, so its set of results is final too. |
+| `artifacts_no_update` | UPDATE | An artifact ID always means the same content. A correction is a new version. |
+| `artifacts_no_delete` | DELETE | Other artifacts and people may refer to it. |
+| `links_before_child` | INSERT | Links are saved just before their child. Also stops INSERT OR REPLACE. |
+| `links_parent_exists` | INSERT | With the rule above, every parent is older than its child, so links can't form a loop. The foreign key alone isn't enough: PRAGMA defer_foreign_keys postpones it. |
+| `links_no_update` | UPDATE | Keeps the recorded origin of an artifact. |
+| `links_no_delete` | DELETE | Keeps the recorded origin of an artifact. |
+
+**What isn't protected yet.** `agent_events` and `approval_decisions` have type, value and reference
+rules, but no triggers. A live event or decision could still be changed, replaced or deleted by a
+mistake in our code, so neither is reliable evidence yet. Nothing writes live ones today. Stage 7
+adds the protection for approval decisions, and Stage 8 for events.
+
+`INSERT OR REPLACE` could also reach a row through SQLite's hidden row number, so the protected
+tables are created `WITHOUT ROWID` and have none.
+
+### Creating and recognizing a database
+
+Each file stores its schema version (`user_version`) and a marker for demo or live
+(`application_id`). An existing file is first inspected through a read-only connection. The check
+is repeated in the transaction that makes the change.
+
+| Existing file | Result at startup or seeding |
+|---|---|
+| New or empty | Created in one transaction |
+| Version 2 demo with exactly the expected tables and rules | Used as it is |
+| Version 1 demo with exactly the known version 1 schema and only simulated records | Recreated in one transaction, if seeding is on. A failure leaves the old file |
+| Anything else, such as a live, changed or unknown database | Refused, and not changed |
+
+"Exactly" is checked with a fingerprint: a hash of every table, index, trigger and view. Any schema
+change therefore needs a new schema version.
 
 ## Domain models and service layer
 
 `RunDetail` groups a run with its feature request, stage executions, events, approvals and
 artifacts, and validates that they all belong to the same run and execution mode. Stage
 executions record `attempt`, so rework (for example code changed after a review requested
-changes) appears as additional executions of the same stage.
+changes) appears as additional executions of the same stage. `trigger_kind` says why an attempt
+started: `first`, `recovery` or `rework`.
 
 Service modules and what they calculate:
 

@@ -30,6 +30,7 @@ from agentic_sdlc.domain.models import (
     ApprovalOutcome,
     Artifact,
     ArtifactType,
+    AttemptTrigger,
     EventType,
     ExecutionMode,
     FeatureRequest,
@@ -40,9 +41,8 @@ from agentic_sdlc.domain.models import (
     StageStatus,
     WorkflowRun,
 )
-from agentic_sdlc.storage.database import connect
 from agentic_sdlc.storage.repository import WorkflowRepository
-from agentic_sdlc.storage.schema import initialize_schema
+from agentic_sdlc.storage.schema import DatabaseKind, initialize_schema, open_database
 
 DEFAULT_SEED = 42
 DEFAULT_RUN_COUNT = 32
@@ -262,6 +262,8 @@ class _RunBuilder:
             attempt=attempt,
             started_at=started,
             finished_at=finished,
+            # Every repeated stage in the demo is rework: simulated runs never crash.
+            trigger_kind=AttemptTrigger.FIRST if attempt == 1 else AttemptTrigger.REWORK,
         )
 
     def approval(self, stage: Stage, outcome: ApprovalOutcome, reviewer: str, comment: str) -> None:
@@ -513,8 +515,11 @@ def seed_database(
     run_count: int = DEFAULT_RUN_COUNT,
     end: datetime = DEFAULT_END,
 ) -> SeedSummary:
-    """Create the schema if needed and replace all simulated data. Safe to run repeatedly."""
-    initialize_schema(conn)
+    """Create the schema if needed and replace all simulated data. Safe to run repeatedly.
+
+    Accepts only a demo database: a live one is refused, whatever its path.
+    """
+    initialize_schema(conn, DatabaseKind.DEMO, recreate_old_demo=True)
     data = generate_demo_data(seed=seed, run_count=run_count, end=end)
     WorkflowRepository(conn).replace_simulated_data(data.feature_requests, data.runs)
     return summarize(data)
@@ -534,12 +539,12 @@ def prepare_database(
 ) -> SeedSummary | None:
     """Create the schema and, if ``seed_demo`` is set, refresh the simulated demo data.
 
-    Used at application startup. Live records are never modified. Returns the seed summary,
-    or None when seeding is disabled.
+    Used at application startup. Accepts only a demo database, and refuses anything else
+    without changing it. A recognized demo with the old schema is recreated, but only when
+    seeding is enabled. Returns the seed summary, or None when seeding is disabled.
     """
-    conn = connect(path)
+    conn = open_database(path, DatabaseKind.DEMO, recreate_old_demo=seed_demo)
     try:
-        initialize_schema(conn)
         if not seed_demo:
             return None
         return seed_database(conn, end=reference_end(reference_date))
@@ -555,7 +560,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=DEFAULT_RUN_COUNT, help="number of runs")
     args = parser.parse_args(argv)
 
-    conn = connect(args.db)
+    conn = open_database(args.db, DatabaseKind.DEMO, recreate_old_demo=True)
     try:
         summary = seed_database(conn, seed=args.seed, run_count=args.runs)
     finally:

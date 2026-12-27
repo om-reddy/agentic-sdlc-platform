@@ -9,7 +9,8 @@ Metric definitions:
 - **Average cycle time:** mean time from start to finish of *succeeded* runs.
 - **Rework rate:** runs that repeated any stage / runs that reached code review.
 - **Cost per run:** mean estimated cost of finished runs. Simulated runs use illustrative
-  token prices, so their costs are illustrative too.
+  token prices, so their costs are illustrative too. A cost can be unknown (None), which
+  isn't zero: an average or total that includes an unknown cost is unknown too.
 """
 
 from collections.abc import Sequence
@@ -91,7 +92,7 @@ class OverviewMetrics:
     average_cycle_time: timedelta | None
     rework_rate: float | None
     average_cost_per_run: float | None
-    total_cost: float
+    total_cost: float | None
     approvals: ApprovalSummary
     status_breakdown: tuple[StatusShare, ...]
     daily_activity: tuple[DailyActivity, ...]
@@ -127,9 +128,20 @@ def rework_rate(stages: Sequence[StageExecution]) -> float | None:
 
 
 def average_cost_per_run(runs: Sequence[WorkflowRun]) -> float | None:
-    """Mean estimated cost of finished runs, or None if no run has finished."""
-    costs = [r.estimated_cost_usd for r in runs if r.status.is_terminal]
+    """Mean estimated cost of finished runs, or None if none has finished or one is unknown."""
+    costs = _known_costs([r for r in runs if r.status.is_terminal])
     return fmean(costs) if costs else None
+
+
+def total_cost(runs: Sequence[WorkflowRun]) -> float | None:
+    """Sum of all estimated costs, or None if any of them is unknown."""
+    costs = _known_costs(runs)
+    return None if costs is None else sum(costs)
+
+
+def _known_costs(runs: Sequence[WorkflowRun]) -> list[float] | None:
+    costs = [r.estimated_cost_usd for r in runs if r.estimated_cost_usd is not None]
+    return costs if len(costs) == len(runs) else None
 
 
 def approval_summary(
@@ -194,7 +206,7 @@ def compute_overview(
         average_cycle_time=average_cycle_time(runs),
         rework_rate=rework_rate(stages),
         average_cost_per_run=average_cost_per_run(runs),
-        total_cost=sum(r.estimated_cost_usd for r in runs),
+        total_cost=total_cost(runs),
         approvals=approval_summary(approvals, runs),
         status_breakdown=status_breakdown(runs),
         daily_activity=daily_activity(runs, last_day=last_day),

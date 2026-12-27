@@ -20,14 +20,19 @@ from agentic_sdlc.demo.seed import (
 )
 from agentic_sdlc.domain.models import (
     STAGE_ORDER,
+    AttemptTrigger,
     ExecutionMode,
     RunStatus,
     Stage,
     StageStatus,
 )
 from agentic_sdlc.storage.repository import WorkflowRepository
-from agentic_sdlc.storage.schema import TABLES
-from factories import make_run_detail
+from agentic_sdlc.storage.schema import (
+    TABLES,
+    DatabaseKind,
+    UnsupportedDatabaseError,
+    open_database,
+)
 
 
 @pytest.fixture(scope="module")
@@ -125,26 +130,31 @@ class TestSeeding:
             "agent_events": summary.events,
             "approval_decisions": summary.approvals,
             "artifacts": summary.artifacts,
+            "artifact_links": 0,
         }
 
     def test_every_stored_row_is_simulated(self, conn: sqlite3.Connection) -> None:
         seed_database(conn)
-        for table in TABLES:
+        for table in set(TABLES) - {"artifact_links"}:  # links have no mode of their own
             modes = {r[0] for r in conn.execute(f"SELECT DISTINCT execution_mode FROM {table}")}
             assert modes == {"simulated"}, table
 
-    def test_reseeding_preserves_live_data(
-        self, conn: sqlite3.Connection, repo: WorkflowRepository
-    ) -> None:
-        live = make_run_detail("run_live")
-        repo.add_feature_request(live.feature_request)
-        repo.save_run(live)
+    def test_live_database_is_never_seeded(self, live_conn: sqlite3.Connection) -> None:
+        with pytest.raises(UnsupportedDatabaseError, match="not a demo database"):
+            seed_database(live_conn)
+        assert not any(table_counts(live_conn).values())
 
-        seed_database(conn)
-        seed_database(conn)
+    def test_command_line_refuses_a_live_database(self, tmp_path: Path) -> None:
+        path = tmp_path / "runs.sqlite3"
+        open_database(path, DatabaseKind.LIVE).close()
+        before = path.read_bytes()
+        with pytest.raises(UnsupportedDatabaseError, match="not a demo database"):
+            main(["--db", str(path)])
+        assert path.read_bytes() == before
 
-        assert repo.get_run_detail("run_live") == live
-        assert repo.count_runs(execution_mode=ExecutionMode.LIVE) == 1
+    def test_repeated_attempts_are_marked_as_rework(self, demo: DemoData) -> None:
+        kinds = Counter((s.attempt > 1, s.trigger_kind) for d in demo.runs for s in d.stages)
+        assert set(kinds) == {(False, AttemptTrigger.FIRST), (True, AttemptTrigger.REWORK)}
 
     def test_summary_counts_are_consistent(self, demo: DemoData) -> None:
         summary = summarize(demo)

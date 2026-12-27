@@ -5,11 +5,18 @@ from datetime import timedelta
 
 import pytest
 
-from agentic_sdlc.domain.models import ExecutionMode, RunStatus
+from agentic_sdlc.domain.models import ExecutionMode, RunDetail, RunStatus
 from agentic_sdlc.storage.database import IN_MEMORY, connect
 from agentic_sdlc.storage.repository import WorkflowRepository
-from agentic_sdlc.storage.schema import SCHEMA_VERSION, TABLES, initialize_schema
-from factories import T0, make_feature_request, make_run_detail
+from agentic_sdlc.storage.schema import SCHEMA_VERSION, TABLES, DatabaseKind, initialize_schema
+from factories import (
+    T0,
+    make_feature_request,
+    make_live_attempt,
+    make_live_feature_request,
+    make_live_run,
+    make_run_detail,
+)
 
 
 class TestSchema:
@@ -21,14 +28,16 @@ class TestSchema:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
     def test_initialization_is_repeatable(self, conn: sqlite3.Connection) -> None:
-        initialize_schema(conn)  # second call must not fail or duplicate anything
-        initialize_schema(conn)
+        initialize_schema(
+            conn, DatabaseKind.DEMO
+        )  # second call must not fail or duplicate anything
+        initialize_schema(conn, DatabaseKind.DEMO)
 
     def test_unknown_schema_version_is_refused(self) -> None:
         connection = connect(IN_MEMORY)
         connection.execute("PRAGMA user_version = 99")
         with pytest.raises(RuntimeError, match="not supported"):
-            initialize_schema(connection)
+            initialize_schema(connection, DatabaseKind.DEMO)
         connection.close()
 
     def test_foreign_keys_are_enforced(self, repo: WorkflowRepository) -> None:
@@ -37,11 +46,11 @@ class TestSchema:
             repo.save_run(make_run_detail())
 
     def test_check_constraints_reject_invalid_values(self, conn: sqlite3.Connection) -> None:
-        # Writing around the models still cannot store an invalid execution mode.
+        # Writing around the models still cannot store an invalid priority.
         with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
             conn.execute(
                 "INSERT INTO feature_requests VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("fr_bad", "t", "s", "team", "high", "pretend", "2026-12-01T09:00:00Z"),
+                ("fr_bad", "t", "s", "team", "urgent", "simulated", "2026-12-01T09:00:00Z"),
             )
 
 
@@ -74,7 +83,7 @@ class TestRepository:
         second = make_run_detail("run_b", feature_request=first.feature_request)
         clashing_artifact = second.artifacts[0].model_copy(update={"id": first.artifacts[0].id})
         broken = second.model_copy(update={"artifacts": (clashing_artifact,)})
-        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        with pytest.raises(sqlite3.IntegrityError, match="already exists"):
             repo.save_run(broken)
 
         assert repo.get_run("run_b") is None
@@ -82,49 +91,67 @@ class TestRepository:
         assert repo.get_run_detail("run_a") == first
 
     def test_list_runs_newest_first_with_filters(self, repo: WorkflowRepository) -> None:
-        live_fr = make_feature_request()
-        sim_fr = make_feature_request(id="fr_sim", execution_mode=ExecutionMode.SIMULATED)
-        repo.add_feature_request(live_fr)
-        repo.add_feature_request(sim_fr)
-        repo.save_run(make_run_detail("run_old", feature_request=live_fr, started_at=T0))
-        repo.save_run(
-            make_run_detail(
-                "run_new",
-                feature_request=sim_fr,
-                mode=ExecutionMode.SIMULATED,
-                started_at=T0 + timedelta(days=1),
-            )
-        )
+        first = make_run_detail("run_old", started_at=T0)
+        repo.add_feature_request(first.feature_request)
+        repo.save_run(first)
+        repo.save_run(make_run_detail("run_new", started_at=T0 + timedelta(days=1)))
 
         assert [r.id for r in repo.list_runs()] == ["run_new", "run_old"]
         assert [r.id for r in repo.list_runs(limit=1)] == ["run_new"]
-        assert [r.id for r in repo.list_runs(execution_mode=ExecutionMode.LIVE)] == ["run_old"]
+        assert repo.list_runs(execution_mode=ExecutionMode.LIVE) == []
         assert repo.list_runs(status=RunStatus.FAILED) == []
         assert repo.count_runs() == 2
-        assert repo.count_runs(execution_mode=ExecutionMode.SIMULATED) == 1
+        assert repo.count_runs(execution_mode=ExecutionMode.SIMULATED) == 2
 
-    def test_delete_by_mode_removes_runs_and_children_only_for_that_mode(
+    def test_delete_removes_runs_and_children(
         self, repo: WorkflowRepository, conn: sqlite3.Connection
     ) -> None:
-        live_fr = make_feature_request()
-        sim_fr = make_feature_request(id="fr_sim", execution_mode=ExecutionMode.SIMULATED)
-        repo.add_feature_request(live_fr)
-        repo.add_feature_request(sim_fr)
-        repo.save_run(make_run_detail("run_live", feature_request=live_fr))
-        repo.save_run(
-            make_run_detail("run_sim", feature_request=sim_fr, mode=ExecutionMode.SIMULATED)
-        )
+        detail = make_run_detail()
+        repo.add_feature_request(detail.feature_request)
+        repo.save_run(detail)
 
-        assert repo.delete_by_execution_mode(ExecutionMode.SIMULATED) == 1
+        assert repo.delete_simulated_data() == 1
 
-        assert repo.get_run("run_sim") is None
-        assert repo.get_feature_request("fr_sim") is None
-        assert repo.get_run_detail("run_live") is not None
-        orphans = conn.execute(
-            "SELECT COUNT(*) FROM agent_events WHERE run_id = 'run_sim'"
-        ).fetchone()[0]
-        assert orphans == 0  # child records were deleted with their run
+        for table in TABLES:  # child records are deleted with their run
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
-    def test_replace_simulated_data_refuses_live_records(self, repo: WorkflowRepository) -> None:
-        with pytest.raises(ValueError, match="only simulated"):
-            repo.replace_simulated_data([make_feature_request()], [])
+
+class TestLiveRecordsAreNotWrittenHere:
+    def test_live_records_are_refused(self, repo: WorkflowRepository) -> None:
+        live_request = make_live_feature_request()
+        live_run = RunDetail(run=make_live_run(), feature_request=live_request)
+        for write in (
+            lambda: repo.add_feature_request(live_request),
+            lambda: repo.save_run(live_run),
+            lambda: repo.replace_simulated_data([live_request], []),
+            lambda: repo.replace_simulated_data([], [live_run]),
+        ):
+            with pytest.raises(ValueError, match="only simulated records"):
+                write()
+
+    def test_live_database_is_refused(self, live_conn: sqlite3.Connection) -> None:
+        repo = WorkflowRepository(live_conn)
+        for write in (
+            repo.delete_simulated_data,
+            lambda: repo.replace_simulated_data([], []),
+            lambda: repo.add_feature_request(make_feature_request()),
+        ):
+            with pytest.raises(ValueError, match="only to a demo database"):
+                write()
+
+    def test_live_records_can_be_read(self, live_conn: sqlite3.Connection) -> None:
+        # What the run store will write in Step 4.4, written here with plain SQL.
+        run, attempt = make_live_run(), make_live_attempt()
+        for table, record in (
+            ("feature_requests", make_live_feature_request()),
+            ("workflow_runs", run),
+            ("stage_executions", attempt),
+        ):
+            row = record.model_dump(mode="json")
+            marks = ", ".join("?" for _ in row)
+            live_conn.execute(
+                f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})", tuple(row.values())
+            )
+        detail = WorkflowRepository(live_conn).get_run_detail(run.id)
+        assert detail is not None
+        assert (detail.run, detail.stages) == (run, (attempt,))
