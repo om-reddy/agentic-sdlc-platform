@@ -60,7 +60,7 @@ models are shared by every layer.
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
-| Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`, Stage 3) may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. `SDLCBaseAgent` (`base.py`) sends one logical LLM request; no production agent uses it now. Also the agent models (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
+| Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`), the only base class, may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. Also the model options (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
 | Workspace (Stage 3) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used by the tools and the CLI. See [Workspace](#workspace-stage-3). |
 | Tools (Stage 3) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). The CLI gives `RequirementsAgent` the first two. No agent gets `write_file`. See [Tools](#tools-stage-3). |
 | CLI (Stages 2 and 3) | `agentic_sdlc.cli`, `run_settings`, `run_log` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads all settings (`run_settings.py` for the limits of a run), creates `AnthropicClient` and a workspace, runs `RequirementsAgent` with read-only tools, saves and prints the result, and writes JSON log lines (`run_log.py`). See [CLI](#cli-stage-2). |
@@ -568,66 +568,22 @@ version, which sent one request and returned plain text, succeeded twice against
 current version, with tools and validated output, also succeeded twice, on 2026-12-24 (see
 [Live validation](#live-validation)).
 
-There are two base classes. `SDLCBaseAgent`, described next, sends one request and returns text. It is
-kept and tested for later agents that need nothing more, but no production agent uses it now.
-`RequirementsAgent` uses the other one, `BoundedAgent`: see
-[Bounded agent runs](#bounded-agent-runs-stage-3).
-
-### Base agent lifecycle
-
-`SDLCBaseAgent` (`base.py`) is the base class that ADR-0008 calls the base `Agent`. It uses
-the *template method* pattern: the base class fixes the procedure in `run()`, and each agent
-supplies only what differs.
-
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Base as SDLCBaseAgent.run()
-    participant Agent as Agent subclass
-    participant Client as LLMClient
-    Caller->>Base: run(task)
-    Base->>Agent: build_user_message(task)
-    alt input is invalid
-        Agent-->>Base: AgentInputError
-        Base-->>Caller: AgentInputError (no request is sent)
-    else input is valid
-        Base->>Client: complete(LLMRequest), exactly once
-        Client-->>Base: LLMResponse, or an LLMError
-        Base-->>Caller: AgentResult, or the same LLMError
-    end
-```
-
-| A subclass provides | Purpose | Checked |
-|---|---|---|
-| `role` | The `AgentRole` recorded on every result | Validated when the agent is constructed |
-| `system_prompt` | The system prompt | Validated as `SystemText`: not blank, at most 20,000 characters |
-| `prompt_version` | A label such as `requirements-v1` | Validated as 1 to 50 characters with no whitespace |
-| `build_user_message(task)` | Validate the input and return the user message | Raises an `AgentInputError` subclass for unusable input |
-
-- **Construction:** `SDLCBaseAgent(client, options)` stores the `LLMClient` and
-  `ModelOptions`. It then reads the three properties once and validates them, so a faulty
-  agent definition fails when the agent is created, before any request.
-  - A subclass that is missing any of the four members cannot be instantiated (`TypeError`).
-  - The agent uses the client but does not own it: the caller creates and closes it.
-- **`run(task)`** is marked `@final`, and mypy rejects an override. It builds the user message,
-  then one `LLMRequest` from the validated system prompt and the options, calls
-  `client.complete` once, and returns an `AgentResult`.
-- **No extras:** the base class has no `try` block, retry loop, logging, persistence or
-  asynchronous execution. Retries happen inside the SDK, so one logical request may be
-  several HTTP attempts (see the adapter above).
+`BoundedAgent` is the base class of every agent. See [Bounded agent runs](#bounded-agent-runs-stage-3) for
+what an agent supplies and how a run works. An earlier base class for agents that send one request and
+return text, `SDLCBaseAgent`, was removed in Stage 4 because no agent used it
+([ADR-0011](adr/0011-workflow-orchestration-and-run-state.md)).
 
 ### Agent models and errors
 
-The agent models (`models.py`) are immutable Pydantic models that reject unknown fields.
-They reuse the LLM package's types and limits (`ModelId`, `ReasoningEffort`, `ResponseText`
-and `TokenUsage`), so they can never accept a value an `LLMRequest` would reject. But they're
-separate from the LLM models: callers of an agent never build an `LLMRequest` or receive an
-`LLMResponse`.
+`ModelOptions` (`models.py`) is an immutable Pydantic model that rejects unknown fields. It reuses the
+LLM package's types and limits (`ModelId` and `ReasoningEffort`), so it can never accept a value an
+`LLMRequest` would reject. But it's separate from the LLM models: callers of an agent never build an
+`LLMRequest` or receive an `LLMResponse`. What a run returns is described in
+[Bounded agent runs](#bounded-agent-runs-stage-3).
 
 | Model | Fields | Role |
 |---|---|---|
 | `ModelOptions` | `model`, `max_tokens` (1 to 16,000), `effort` (optional; none means the provider default) | Supplied by the caller, so no agent hard-codes a model or token limit |
-| `AgentResult` | `role`, `prompt_version`, `text`, `model`, `stop_reason`, `usage`, `request_id` | What one run produced. It records which agent and which prompt version produced the text; `model` is the model that answered, as the provider reported it. `stop_reason` is `end_turn` or `stop_sequence`: like `LLMResponse`, it rejects a refusal or truncation, which are raised as errors |
 
 - `AgentInputError` (`errors.py`) is raised only for problems found before any request. Its
   message is fixed text, and its constructor takes no arguments, so input can't leak into
@@ -1087,7 +1043,7 @@ packages, and a test keeps them equal.
 
 ## Bounded agent runs (Stage 3)
 
-`BoundedAgent` (`agents/bounded.py`) is the base class for agents that use tools. It implements the loop,
+`BoundedAgent` (`agents/bounded.py`) is the base class of every agent. It implements the loop,
 limits and content correction of [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md).
 
 `RequirementsAgent` is its first production agent. The CLI supplies the limits and logs the events. All of
@@ -1120,13 +1076,21 @@ flowchart TD
 
 ### What an agent provides
 
-The same four members as `SDLCBaseAgent`, and two more:
+Each agent supplies six members. A class that is missing one can't be instantiated (`TypeError`).
 
 | Member | Purpose |
 |---|---|
+| `role` | The `AgentRole` recorded on every result |
+| `system_prompt` | The system prompt: not blank, at most 20,000 characters |
+| `prompt_version` | A label such as `requirements-v2`: 1 to 50 characters with no whitespace |
+| `build_user_message(task)` | Validates the input and returns the first message. Raises an `AgentInputError` for unusable input, before any request |
 | `allowed_tools` | Names of the only tools the agent may ever be given. Any other tool makes construction fail |
 | `output_model` | The Pydantic model that decides whether an answer is valid. The output schema is generated from it |
 
+- **Checked at construction.** The role, prompt and version are read and validated once, so a faulty agent
+  fails before any request. Every run uses those checked values.
+- **The client isn't owned.** The caller creates it and closes it.
+- **`run(task)` is `@final`.** An agent can't replace the loop or its limits; mypy rejects an override.
 - **Generics.** `BoundedAgent[Requirements]` means that `run()` returns a `BoundedResult` whose `output`
   is a `Requirements`. mypy checks this.
 - **Reuse.** An agent holds only what never changes. Each run has its own private object for messages,

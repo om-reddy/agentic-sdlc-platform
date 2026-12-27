@@ -12,7 +12,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | ✅ Done | Merged with passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14). Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
-| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted); nothing is implemented yet |
+| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Orchestration is not implemented yet |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
 | 7 | Human approval gates and security | ⬜ Not started | |
@@ -142,7 +142,7 @@ mypy pass; no page implies that live agents are running.
 
 **What we will build:**
 1. An `LLMClient` interface, with an Anthropic implementation and a `FakeLLMClient` for tests.
-2. A simple `Agent` class: a system prompt, a role and one call. *Done in Step 5: `SDLCBaseAgent`.*
+2. A simple `Agent` class: a system prompt, a role and one call. *Done in Step 5: `SDLCBaseAgent`. Replaced by `BoundedAgent` in Stage 3 and removed in Stage 4 (ADR-0011).*
 3. A requirements agent that turns a one-line idea into user stories (plain text for now). *Done in Step 5: `RequirementsAgent`.*
 4. Error handling: timeouts, retries and clear error messages. *Done in Steps 2, 4 and 6: typed errors, SDK retries and timeouts, fixed messages and distinct CLI exit codes.*
 5. Capture token usage from every response. *Done in Steps 4 and 6: the CLI prints token usage and writes it to the run log.*
@@ -169,7 +169,7 @@ it's tested offline against a mock HTTP transport, with test fixtures that remov
 
 Step 5 added the `agentic_sdlc.agents` package (items 2 and 3):
 - `SDLCBaseAgent`, a base class whose `run()` makes exactly one logical LLM request;
-- the `ModelOptions` and `AgentResult` models, and `AgentInputError`;
+- the `ModelOptions` and `AgentResult` models, and `AgentInputError` (`AgentResult` was removed in Stage 4 with `SDLCBaseAgent`);
 - `RequirementsAgent`, which:
   - validates the idea before any request (3 to 500 characters, one line, no control,
     invisible or text-direction control characters, no `<idea>` tags);

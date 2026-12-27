@@ -7,6 +7,7 @@ that corrections are tested with the real rules.
 import json
 import traceback
 from collections.abc import Callable, Iterable
+from functools import partial
 from typing import Any
 
 import pytest
@@ -40,6 +41,7 @@ from agentic_sdlc.llm.errors import (
 )
 from agentic_sdlc.llm.fake import FakeLLMClient, UnexpectedLLMCallError, fake_tool_use
 from agentic_sdlc.llm.models import (
+    MAX_SYSTEM_CHARS,
     AssistantTurn,
     LLMMessage,
     LLMRequest,
@@ -898,17 +900,6 @@ class TestAgent:
         with pytest.raises(ValueError, match="at least one tool"):
             SampleAgent(FakeLLMClient(), options, ToolSet(()))
 
-    def test_a_faulty_definition_fails_at_construction(self) -> None:
-        class Faulty(SampleAgent):
-            @property
-            def prompt_version(self) -> str:
-                return "has spaces"
-
-        echo = Tool("echo", "Echo.", TextArguments, lambda arguments: "")
-        options = ModelOptions(model="claude-haiku-5-5", max_tokens=100)
-        with pytest.raises(ValidationError, match="prompt_version"):
-            Faulty(FakeLLMClient(), options, ToolSet((echo,)))
-
     def test_an_exhausted_script_is_a_test_error_not_a_result(self) -> None:
         with pytest.raises(UnexpectedLLMCallError):
             World([calls("a")]).run()
@@ -927,3 +918,87 @@ class TestAgent:
         client = FakeLLMClient([answer('{"text": "hi"}')])
         output: Any = NoteAgent(client, options, ToolSet((echo,))).run("idea").output
         assert output == Note(text="hi")
+
+
+# --- The agent's definition ---------------------------------------------------------------
+
+OPTIONS = ModelOptions(model="claude-haiku-5-5", max_tokens=100)
+ECHO = ToolSet((Tool("echo", "Echo.", TextArguments, lambda arguments: ""),))
+MEMBERS = (
+    "role",
+    "system_prompt",
+    "prompt_version",
+    "allowed_tools",
+    "output_model",
+    "build_user_message",
+)
+
+
+def _read(values: dict[str, Any], name: str, agent: object) -> Any:
+    """A property whose value a test can change after the agent was created."""
+    return values[name]
+
+
+class TestDefinition:
+    @pytest.mark.parametrize("missing", MEMBERS)
+    def test_a_missing_member_prevents_instantiation(self, missing: str) -> None:
+        namespace = {name: SampleAgent.__dict__[name] for name in MEMBERS if name != missing}
+        incomplete: Any = type("IncompleteAgent", (BoundedAgent,), namespace)
+        with pytest.raises(TypeError, match=missing):
+            incomplete(FakeLLMClient(), OPTIONS, ECHO)
+
+    @pytest.mark.parametrize(
+        ("member", "value"),
+        [
+            ("role", "poet"),
+            ("system_prompt", ""),
+            ("system_prompt", "  \n"),
+            ("system_prompt", "s" * (MAX_SYSTEM_CHARS + 1)),
+            ("prompt_version", ""),
+            ("prompt_version", "has spaces"),
+            ("prompt_version", "v" * 51),
+        ],
+    )
+    def test_an_invalid_definition_fails_at_construction(self, member: str, value: str) -> None:
+        broken: Any = type("Broken", (SampleAgent,), {member: property(lambda self: value)})
+        with pytest.raises(ValidationError, match=member):
+            broken(FakeLLMClient(), OPTIONS, ECHO)
+
+    def test_definitions_at_the_limits_are_accepted(self) -> None:
+        members = {
+            "system_prompt": property(lambda self: "s" * MAX_SYSTEM_CHARS),
+            "prompt_version": property(lambda self: "v" * 50),
+        }
+        agent: Any = type("LimitAgent", (SampleAgent,), members)
+        result = agent(FakeLLMClient([answer(GOOD)]), OPTIONS, ECHO).run("idea")
+        assert result.prompt_version == "v" * 50
+
+    def test_runs_use_the_definition_checked_at_construction(self) -> None:
+        values: dict[str, Any] = {
+            "role": AgentRole.REQUIREMENTS,
+            "system_prompt": "Write requirements.",
+            "prompt_version": "sample-v1",
+        }
+        members = {name: property(partial(_read, values, name)) for name in values}
+        changing: Any = type("ChangingAgent", (SampleAgent,), members)
+        client = FakeLLMClient([answer(GOOD)])
+        agent = changing(client, OPTIONS, ECHO)
+        values.update(role=AgentRole.CODING, system_prompt="Changed.", prompt_version="changed-v2")
+        result = agent.run("idea")
+        assert client.requests[0].system == "Write requirements."
+        assert (result.role, result.prompt_version) == (AgentRole.REQUIREMENTS, "sample-v1")
+
+    def test_an_invalid_first_message_sends_nothing(self) -> None:
+        members = {"build_user_message": lambda self, task: "   "}
+        blank: Any = type("BlankAgent", (SampleAgent,), members)
+        client = FakeLLMClient([answer(GOOD)])
+        with pytest.raises(ValidationError, match="content"):
+            blank(client, OPTIONS, ECHO).run("idea")
+        assert (client.requests, client.count_requests) == ((), ())
+
+    def test_the_result_and_event_report_what_the_provider_answered(self) -> None:
+        answered = answer(GOOD).model_copy(update={"model": "claude-haiku-5-5-20261201"})
+        world = World([answered])
+        assert world.run().model == "claude-haiku-5-5-20261201"
+        (event,) = world.request_events
+        assert (event.model, event.stop_reason) == (answered.model, StopReason.END_TURN)
