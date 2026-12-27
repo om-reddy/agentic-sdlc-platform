@@ -10,6 +10,8 @@ from agentic_sdlc.domain.models import (
     ApprovalOutcome,
     Artifact,
     ArtifactType,
+    AttemptTrigger,
+    ChargeBasis,
     EventType,
     ExecutionMode,
     FeatureRequest,
@@ -20,6 +22,7 @@ from agentic_sdlc.domain.models import (
     StageExecution,
     StageStatus,
     WorkflowRun,
+    hash_content,
 )
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -33,7 +36,7 @@ def make_feature_request(**overrides: Any) -> FeatureRequest:
         "summary": "Let customers save books to a wishlist.",
         "requested_by": "Storefront Product",
         "priority": Priority.HIGH,
-        "execution_mode": ExecutionMode.LIVE,
+        "execution_mode": ExecutionMode.SIMULATED,
         "created_at": T0,
     }
     data.update(overrides)
@@ -44,11 +47,11 @@ def make_run_detail(
     run_id: str = "run_test",
     *,
     feature_request: FeatureRequest | None = None,
-    mode: ExecutionMode = ExecutionMode.LIVE,
     started_at: datetime = T0,
 ) -> RunDetail:
-    """A small succeeded run: two stages, three events, one approval and one artifact."""
-    fr = feature_request or make_feature_request(execution_mode=mode)
+    """A small succeeded simulated run: two stages, three events, one approval and one artifact."""
+    fr = feature_request or make_feature_request()
+    mode = ExecutionMode.SIMULATED
     t1 = started_at + timedelta(minutes=5)
     t2 = started_at + timedelta(minutes=20)
     return RunDetail(
@@ -146,3 +149,107 @@ def make_run_detail(
             ),
         ),
     )
+
+
+# ----- Live records (Step 4.3) ------------------------------------------------------------
+# The defaults describe a run whose requirements attempt has just started.
+
+
+def make_live_feature_request(**overrides: Any) -> FeatureRequest:
+    return make_feature_request(**{"execution_mode": ExecutionMode.LIVE, **overrides})
+
+
+def make_live_run(**overrides: Any) -> WorkflowRun:
+    data: dict[str, Any] = {
+        "id": "run_live",
+        "feature_request_id": "fr_test",
+        "status": RunStatus.RUNNING,
+        "execution_mode": ExecutionMode.LIVE,
+        "started_at": T0,
+        "updated_at": T0,
+        "workflow_version": "1",
+        "max_attempts_per_step": 3,
+        "token_budget": 200_000,
+        "min_output_tokens": 2_000,
+    }
+    return WorkflowRun(**{**data, **overrides})
+
+
+NO_USAGE: dict[str, Any] = {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 0,
+}
+
+SUCCEEDED: dict[str, Any] = {
+    "status": StageStatus.SUCCEEDED,
+    "finished_at": T0 + timedelta(minutes=2),
+    "model": "test-model",
+    "input_tokens": 1_000,
+    "output_tokens": 500,
+    "open_reserved_tokens": 0,
+    "charged_tokens": 1_500,
+    "charge_basis": ChargeBasis.MEASURED,
+}
+"""Changes that complete the default live attempt."""
+
+TIMED_OUT: dict[str, Any] = {
+    "status": StageStatus.FAILED,
+    "finished_at": T0 + timedelta(minutes=2),
+    "error_code": "timeout",
+    "input_tokens": 1_000,
+    "output_tokens": 500,
+    "open_reserved_tokens": 9_000,
+    "charged_tokens": 10_500,
+    "charge_basis": ChargeBasis.CONSERVATIVE,
+}
+"""Changes that end the default live attempt with one request of unknown usage."""
+
+KILLED: dict[str, Any] = {
+    "status": StageStatus.INTERRUPTED,
+    "finished_at": T0 + timedelta(minutes=2),
+    "error_code": "interrupted",
+    "charged_tokens": 100_000,
+    "charge_basis": ChargeBasis.CONSERVATIVE,
+}
+"""Changes that end the default live attempt after a crash: no totals, so the allowance."""
+
+
+def make_live_attempt(**overrides: Any) -> StageExecution:
+    data: dict[str, Any] = {
+        "id": "att_1",
+        "run_id": "run_live",
+        "stage": Stage.REQUIREMENTS,
+        "status": StageStatus.RUNNING,
+        "agent_role": AgentRole.REQUIREMENTS,
+        "execution_mode": ExecutionMode.LIVE,
+        "attempt": 1,
+        "started_at": T0 + timedelta(minutes=1),
+        "trigger_kind": AttemptTrigger.FIRST,
+        "workspace_id": "1" * 32,
+        "prompt_version": "requirements-test",
+        "allowance_tokens": 100_000,
+        **NO_USAGE,
+    }
+    return StageExecution(**{**data, **overrides})
+
+
+def make_live_artifact(**overrides: Any) -> Artifact:
+    content = overrides.get("content", '{"summary": "wishlist"}')
+    data: dict[str, Any] = {
+        "id": "art_1",
+        "run_id": "run_live",
+        "stage": Stage.REQUIREMENTS,
+        "artifact_type": ArtifactType.REQUIREMENTS,
+        "title": "Requirements: Customer wishlist",
+        "content": content,
+        "execution_mode": ExecutionMode.LIVE,
+        "created_at": T0 + timedelta(minutes=2),
+        "feature_request_id": "fr_test",
+        "execution_id": "att_1",
+        "content_version": 1,
+        "schema_version": "requirements/1",
+        "content_sha256": hash_content(content),
+    }
+    return Artifact(**{**data, **overrides})
