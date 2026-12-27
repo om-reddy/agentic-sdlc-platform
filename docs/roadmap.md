@@ -12,7 +12,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | ✅ Done | Merged with passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14). Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
-| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Orchestration is not implemented yet |
+| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Step 4.3 done: run, attempt and artifact models with explicit state changes, and database schema version 2 with separate demo and live files. Orchestration is not implemented yet |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
 | 7 | Human approval gates and security | ⬜ Not started | |
@@ -254,6 +254,22 @@ completed the stage.
 6. Token accounting for each attempt that doesn't depend on logging, and keeps measured usage and conservative charges apart.
 7. Read-only live runs in the local dashboard, using the existing pages: demo data stays the default, live mode is opt-in, works only on localhost and is refused on Render.
 
+**Carried forward from Step 4.3.** The database can't enforce these rules, so the next steps must, each with tests:
+
+*Step 4.4, run store:*
+- [ ] Budget decisions use only the attempts' allowances and charges. The run's token totals are a summary derived from them.
+- [ ] Attempt numbers have no gaps, and a completed step is repeated only as `rework`.
+- [ ] Timestamps are written in UTC with a fixed number of decimals, so that text order is time order.
+- [ ] Every change is one explicit transaction. Every error, also at commit, rolls back, and connections are always closed.
+- [ ] An artifact's hash is calculated from the exact text that is stored, or checked against it, before the insert.
+- [ ] Charges follow ADR-0011: open reservations are added to the measured usage, and an interrupted attempt without totals is charged its allowance, or its recorded usage if that is higher.
+- [ ] Each connection's integrity settings and live marker are confirmed before writing. Every change names the state it expects, and a second writer is refused or waits without losing an update.
+
+*Step 4.5, engine:*
+- [ ] A run succeeds only when every step of its workflow has completed. That the database allows the change is never taken as proof.
+- [ ] An artifact's hash is checked every time before it is used.
+- [ ] Before every attempt, the attempt limit and the remaining budget are checked. After a crash, a person decides, and no model request is repeated automatically.
+
 **Key concepts:** deterministic workflows vs. autonomous agents, state machines, persistence, resumability and idempotency, typed step contracts, basic SQL.
 
 **Demonstration:** start a wishlist run, stop it partway through, then resume it from the saved step. `runs list` shows the history and status of each run, and `agentic-sdlc-web --live` shows the same run in the local dashboard.
@@ -314,7 +330,7 @@ completed the stage.
 **What we will build:**
 1. Configurable approval gates, for example after design and before accepting code changes.
 2. CLI `approve` / `reject` with comments; a rejection sends feedback to the agent for revision.
-3. An audit trail of every gate decision in the run state.
+3. An audit trail of every gate decision in the run state. Live `approval_decisions` become as immutable as artifacts; until then they aren't reliable evidence.
 4. Security boundary: agents and their tools never receive unrestricted access to environment variables or platform configuration.
    - tools receive only the explicit inputs they need; they never read process environment variables or the platform settings object
    - any subprocess started on an agent's behalf (such as `run_tests`) runs with a minimal, allowlisted environment that excludes API keys and platform settings
@@ -338,7 +354,7 @@ completed the stage.
 
 **What we will build:**
 1. Structured JSON logging (standard library), with a run ID on every log line.
-2. A trace of each run: agent steps, tool calls, durations and outcomes.
+2. A trace of each run: agent steps, tool calls, durations and outcomes. Live `agent_events` become append-only.
 3. Token and cost accounting per call, agent and run.
 4. A versioned pricing table in configuration recording, for each model: price per input and output token, currency, source and effective date. Each run records the pricing version it used, and every cost report states it.
 5. A per-run cost budget with a hard stop.
