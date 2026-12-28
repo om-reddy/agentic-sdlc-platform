@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from agentic_sdlc.domain.budget import TokenCounts, UsageReport
 from agentic_sdlc.domain.models import (
     AgentEvent,
     AgentRole,
@@ -24,7 +25,7 @@ from agentic_sdlc.domain.models import (
     WorkflowRun,
     hash_content,
 )
-from agentic_sdlc.storage.run_store import NewRun
+from agentic_sdlc.storage.run_store import NewAttempt, NewRun, StoppedAttempt
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 FIXED_DATE = date(2026, 12, 15)  # web tests never depend on the real current date
@@ -274,3 +275,46 @@ def make_new_run(**overrides: Any) -> NewRun:
         "min_output_tokens": 2_000,
     }
     return NewRun(**{**data, **overrides})
+
+
+def make_new_attempt(number: int = 1, **overrides: Any) -> NewAttempt:
+    """The given attempt at the requirements step. Its IDs differ for each number."""
+    data: dict[str, Any] = {
+        "attempt_id": f"att_{number}",
+        "run_id": "run_live",
+        "stage": Stage.REQUIREMENTS,
+        "attempt": number,
+        "agent_role": AgentRole.REQUIREMENTS,
+        "workspace_id": f"{number:032x}",
+        "prompt_version": "requirements-test",
+        "agent_token_limit": 100_000,
+    }
+    return NewAttempt(**{**data, **overrides})
+
+
+def make_counts(
+    input_tokens: int = 0, output_tokens: int = 0, cache_read: int = 0, cache_creation: int = 0
+) -> TokenCounts:
+    return TokenCounts(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_input_tokens=cache_read,
+        cache_creation_input_tokens=cache_creation,
+    )
+
+
+def make_stop(
+    number: int = 1,
+    *,
+    usage: TokenCounts | None = None,
+    open_reserved: int | None = None,
+    **overrides: Any,
+) -> StoppedAttempt:
+    """The end of the given attempt. By default nothing is known about its usage."""
+    data: dict[str, Any] = {
+        "attempt_id": f"att_{number}",
+        "status": StageStatus.FAILED,
+        "error_code": "timeout",
+        "report": UsageReport(usage=usage, open_reserved_tokens=open_reserved),
+    }
+    return StoppedAttempt(**{**data, **overrides})

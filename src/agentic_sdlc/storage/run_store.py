@@ -6,13 +6,24 @@ or not at all. The store knows nothing about agents, models or the order of the 
 **How a change can end:**
 
 - It returns: the change is saved.
-- ``StateConflictError``, ``StoredDataError`` or ``NotSavedError``: it is certainly not saved.
+- ``RunNotFoundError``, ``StateConflictError``, ``StoredDataError`` or ``NotSavedError``: it is
+  certainly not saved.
 - ``SaveUncertainError``: nobody knows. The caller must stop, and must not send any request.
 - An interruption, such as Ctrl+C: the caller must treat the outcome as unknown too, because it can
   arrive just before or just after the moment of saving.
 
 Only the local transaction is ever tried again, and only after a fresh look at the stored state has
 shown that the first try left nothing behind.
+
+**A repeated call** of Create, Stop or a usage record is confirmed without writing if everything it
+would save is already stored. It is compared with the stored records, not with the earlier call's
+input: two different reports that lead to the same records are the same to the store.
+
+**A repeated Start is always refused**, because a returned attempt is permission to send paid
+requests. The store returns an attempt only if SQLite confirmed this call's own commit. If it only
+finds the attempt after an uncertain commit, another caller with the same input could have saved it,
+so the outcome is uncertain. Within one database file, one attempt is therefore returned at most
+once.
 
 **That look needs the same file.** An empty replacement would seem to prove that nothing was saved.
 The store therefore compares the file's identity (device and file number), and reports a replaced
@@ -25,30 +36,41 @@ safe, but the errors behind them can contain details of stored records.
 
 import logging
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Protocol, Self
+from typing import Annotated, Any, Literal, Protocol, Self
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from agentic_sdlc.domain.budget import TokenCounts, UsageReport, determine_charge
+from agentic_sdlc.domain.budget import (
+    TokenCounts,
+    UsageReport,
+    determine_charge,
+    failure_after_stop,
+    refusal_reason,
+    stored_usage,
+    tokens_left,
+)
 from agentic_sdlc.domain.models import (
     AgentRole,
     AttemptTrigger,
     DomainModel,
+    ErrorCode,
     ExecutionMode,
     FeatureRequest,
     NonEmptyStr,
     PositiveCount,
     Priority,
     RunDetail,
+    RunFailureReason,
     RunStatus,
     Stage,
     StageExecution,
     StageStatus,
     WorkflowRun,
+    WorkspaceId,
 )
 from agentic_sdlc.storage.database import (
     primary_error_code,
@@ -81,6 +103,10 @@ type _FileIdentity = tuple[int, int]
 
 class RunStoreError(Exception):
     """A problem with a live run's stored state. Messages never contain ideas or model output."""
+
+
+class RunNotFoundError(RunStoreError):
+    """There is no such run or attempt. Nothing was saved."""
 
 
 class StateConflictError(RunStoreError):
@@ -124,22 +150,76 @@ class NewRun(DomainModel):
         return self
 
 
+class NewAttempt(DomainModel):
+    """What a new attempt of an agent step needs. The store decides its trigger and allowance.
+
+    ``attempt`` is the number that the caller expects. A caller with outdated information is
+    refused, because the number is no longer the next one.
+    """
+
+    attempt_id: NonEmptyStr
+    run_id: NonEmptyStr
+    stage: Stage
+    attempt: PositiveCount
+    agent_role: AgentRole
+    workspace_id: WorkspaceId
+    prompt_version: NonEmptyStr
+    agent_token_limit: PositiveCount
+
+    @model_validator(mode="after")
+    def _check_role(self) -> Self:
+        if self.agent_role is AgentRole.ORCHESTRATOR:
+            raise ValueError("only an agent step can be started")
+        return self
+
+
+class StartResult(DomainModel):
+    """The run after Start. ``attempt`` is None if a limit was reached and the run failed."""
+
+    run: WorkflowRun
+    attempt: StageExecution | None
+
+
+class StoppedAttempt(DomainModel):
+    """How an attempt ended without a result.
+
+    ``report`` states what is known about its usage. Zero usage with 0 open reservations means that
+    certainly no paid request was sent. After an interrupted or uncertain Start, only the process
+    that chose the attempt's ID may say so, and only if it can prove it (ADR-0012, section 2). The
+    store can't check that. A later process must report both parts as unknown (None).
+
+    ``token_limit_reached`` says that the attempt used up its own token limit.
+    """
+
+    attempt_id: NonEmptyStr
+    status: Literal[StageStatus.FAILED, StageStatus.INTERRUPTED]
+    error_code: ErrorCode
+    model: NonEmptyStr | None = None
+    report: UsageReport
+    token_limit_reached: bool = False
+
+
 # ----- The store --------------------------------------------------------------------------
 
 
 class _Change[T](Protocol):
     """One operation. ``detail`` is the stored run with all its records, or None."""
 
-    run_id: str
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        """Find the run that this operation is about."""
 
     def find_result(self, detail: RunDetail | None) -> T | None:
         """The result if this exact operation is already stored completely, or None if not at all.
 
-        Raises ``StateConflictError`` if only a part of it, or something different, is stored.
+        Raises ``StateConflictError`` if only a part of it, or something different, is stored, and
+        ``RunNotFoundError`` if there is nothing to change.
         """
 
     def apply(self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime) -> T:
-        """Check the conditions and write. Never commits."""
+        """Check the conditions and write. Never commits.
+
+        ``now`` is later than the stored times of the run and its attempts.
+        """
 
 
 def utc_now() -> datetime:
@@ -196,6 +276,57 @@ class RunStore:
         """
         return self._write(_Create(new))
 
+    def start_attempt(self, new: NewAttempt) -> StartResult:
+        """Save a new attempt with its token allowance, before it does any work.
+
+        **Only a returned attempt is permission to send paid requests.** After any error or
+        interruption, send none. If a limit is reached, the run is saved as failed, and the result
+        has no attempt.
+
+        A step that has succeeded can't be started again. A repeated call is refused.
+
+        The caller must choose a new random attempt ID for each call and hold the run's process
+        lock (Step 4.5). The store doesn't know who owns an attempt: without the lock, another
+        process could stop it while its requests are still running.
+
+        Raises:
+            RunNotFoundError: there is no such run.
+            StateConflictError: the run has finished, an attempt is running, the step has
+                succeeded, ``attempt`` isn't the next number, or this attempt ID was already used.
+            ValueError: the agent's own token limit is below the run's minimum. Nothing is saved.
+        """
+        return self._write(_Start(new))
+
+    def record_usage(self, attempt_id: str, usage: TokenCounts) -> None:
+        """Save what a running attempt has used so far.
+
+        ``usage`` is the total since the attempt started, not only that of the last request. It is
+        informative: the charge doesn't depend on it, but is never below it. Every failure is still
+        raised.
+
+        Raises:
+            RunNotFoundError: there is no such attempt.
+            StateConflictError: the attempt has ended, or a number is below the stored one.
+        """
+        self._write(_RecordUsage(attempt_id, usage))
+
+    def stop_attempt(self, stop: StoppedAttempt) -> WorkflowRun:
+        """End a running attempt without a result, and charge it.
+
+        The run becomes ``paused`` if another attempt is allowed, or ``failed`` with the reason.
+        If exactly this end is already stored, nothing changes, and the run is returned as it is
+        now, even if it has moved on. That confirms the stored attempt with its status, error code,
+        model, usage and charge, and the effect on the run. It doesn't confirm that the report was
+        the same: different reports can lead to the same conservative charge.
+
+        Raises:
+            RunNotFoundError: there is no such attempt. After an uncertain or interrupted Start,
+                this means that it was never saved, but only if the database is still the same
+                file. The store compares files within one call, not between two calls.
+            StateConflictError: the attempt has already ended in another way.
+        """
+        return self._write(_Stop(stop))
+
     # ----- Transactions -------------------------------------------------------------------
 
     @contextmanager
@@ -237,7 +368,7 @@ class RunStore:
                 with self._transaction("BEGIN IMMEDIATE") as (conn, file):
                     if uncertain and file != file_before:
                         raise StateConflictError("the database file was replaced")
-                    detail = _read_run(conn, change.run_id)
+                    detail = change.read(conn)
                     result = change.find_result(detail)
                     if result is not None:
                         return result
@@ -247,7 +378,7 @@ class RunStore:
                     before, file_before, uncertain = detail, file, False
                     if tries_left == 0:
                         raise NotSavedError("saving failed repeatedly; nothing was saved")
-                    result = change.apply(conn, detail, self._clock())
+                    result = change.apply(conn, detail, _next_time(detail, self._clock()))
                     commit_started = True
                     _commit(conn)
                     return result
@@ -324,6 +455,63 @@ def _read_run(conn: sqlite3.Connection, run_id: str) -> RunDetail | None:
     raise StoredDataError("a stored record of this run is missing or invalid")
 
 
+def _read_run_of(conn: sqlite3.Connection, attempt_id: str) -> RunDetail | None:
+    """Read the run that has this attempt."""
+    row = conn.execute("SELECT run_id FROM stage_executions WHERE id = ?", (attempt_id,)).fetchone()
+    return None if row is None else _read_run(conn, row["run_id"])
+
+
+def _require_run(detail: RunDetail | None) -> RunDetail:
+    if detail is None:
+        raise RunNotFoundError("there is no such run")
+    return detail
+
+
+def _find_attempt(detail: RunDetail | None, attempt_id: str) -> tuple[RunDetail, StageExecution]:
+    for attempt in detail.stages if detail else ():
+        if detail and attempt.id == attempt_id:
+            return detail, attempt
+    raise RunNotFoundError("there is no such attempt")
+
+
+def _next_time(detail: RunDetail | None, now: datetime) -> datetime:
+    """The current time, but later than the stored times of the run and its attempts.
+
+    A computer's clock can be set back. Without this, a finished attempt could then end before it
+    started and would be impossible to save. It also keeps the order of attempts unambiguous.
+
+    So these times give an order. They aren't exact measurements: after the clock was set back, the
+    time between two of them can be as short as a microsecond, whatever really passed.
+    """
+    if now.utcoffset() is None:
+        raise ValueError("the clock must return a timezone-aware time")
+    if detail is None:
+        return now
+    run = detail.run
+    times = [run.started_at, run.updated_at, run.finished_at]
+    times += [time for a in detail.stages for time in (a.started_at, a.finished_at)]
+    latest = max(time for time in times if time is not None)
+    return max(now, latest + timedelta(microseconds=1))
+
+
+def _changed[T: BaseModel](record: T, **changes: object) -> T:
+    """A copy with other values. Not ``model_copy``, which would skip the model's rules."""
+    return type(record).model_validate({**record.model_dump(), **changes})
+
+
+def _with_summary(
+    run: WorkflowRun, attempts: Iterable[StageExecution], **changes: object
+) -> WorkflowRun:
+    """A changed run whose token totals are calculated from ``attempts``, which must be complete.
+
+    The totals are only for display. Cached tokens are also input, so they are included there.
+    """
+    used = [stored_usage(attempt) for attempt in attempts]
+    output = sum(usage.output_tokens for usage in used)
+    total = sum(usage.total for usage in used)
+    return _changed(run, input_tokens=total - output, output_tokens=output, **changes)
+
+
 def _row(record: BaseModel) -> dict[str, Any]:
     """A record as its database row. Times always have six decimals."""
     row = record.model_dump(mode="json")
@@ -341,25 +529,25 @@ def _insert(conn: sqlite3.Connection, table: str, record: BaseModel) -> None:
     conn.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})", tuple(row.values()))
 
 
-def _update_attempt(conn: sqlite3.Connection, old: StageExecution, new: StageExecution) -> None:
-    """Save the fields that differ, but only if the attempt still has its old status."""
+def _update[T: WorkflowRun | StageExecution](
+    conn: sqlite3.Connection, table: str, old: T, new: T
+) -> None:
+    """Save the fields that differ, but only if the record still has its old status."""
     before = _row(old)
     changed = {name: value for name, value in _row(new).items() if value != before[name]}
     expected = (old.id, old.status.value)
     if changed:
         assignments = ", ".join(f"{name} = ?" for name in changed)
         found = conn.execute(
-            f"UPDATE stage_executions SET {assignments} WHERE id = ? AND status = ?",
+            f"UPDATE {table} SET {assignments} WHERE id = ? AND status = ?",
             (*changed.values(), *expected),
         ).rowcount
     else:  # nothing to write, but the expected state is still required
         found = len(
-            conn.execute(
-                "SELECT 1 FROM stage_executions WHERE id = ? AND status = ?", expected
-            ).fetchall()
+            conn.execute(f"SELECT 1 FROM {table} WHERE id = ? AND status = ?", expected).fetchall()
         )
     if found != 1:
-        raise StateConflictError("the attempt is no longer in the expected state")
+        raise StateConflictError("the record is no longer in the expected state")
 
 
 # ----- Create -----------------------------------------------------------------------------
@@ -382,7 +570,9 @@ class _Create:
 
     def __init__(self, new: NewRun) -> None:
         self._new = new
-        self.run_id = new.run_id
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        return _read_run(conn, self._new.run_id)
 
     def find_result(self, detail: RunDetail | None) -> WorkflowRun | None:
         if detail is None:
@@ -406,7 +596,7 @@ class _Create:
         _insert(conn, "workflow_runs", run)
         # The database accepts a live attempt only as running, so it is completed separately.
         _insert(conn, "stage_executions", started)
-        _update_attempt(conn, started, completed)
+        _update(conn, "stage_executions", started, completed)
         return run
 
     def _records(
@@ -455,15 +645,213 @@ class _Create:
         )
         # Intake runs no agent, so its usage is known to be zero.
         charge = determine_charge(started, UsageReport(usage=nothing, open_reserved_tokens=0))
-        # model_validate, not model_copy: a copy would skip the model's rules.
-        completed = StageExecution.model_validate(
-            {
-                **started.model_dump(),
-                "status": StageStatus.SUCCEEDED,
-                "finished_at": at,
-                "open_reserved_tokens": charge.open_reserved_tokens,
-                "charged_tokens": charge.charged_tokens,
-                "charge_basis": charge.basis,
-            }
+        completed = _changed(
+            started,
+            status=StageStatus.SUCCEEDED,
+            finished_at=at,
+            open_reserved_tokens=charge.open_reserved_tokens,
+            charged_tokens=charge.charged_tokens,
+            charge_basis=charge.basis,
         )
         return request, run, started, completed
+
+
+# ----- Start ------------------------------------------------------------------------------
+
+
+class _Start:
+    """Saves a new running attempt, or the run as failed if a limit allows none."""
+
+    def __init__(self, new: NewAttempt) -> None:
+        self._new = new
+        self._refused: WorkflowRun | None = None  # the failed run that this call tried to save
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        return _read_run(conn, self._new.run_id)
+
+    def find_result(self, detail: RunDetail | None) -> StartResult | None:
+        found = _require_run(detail)
+        # Never return an attempt from here, even after this call's own uncertain commit. An equal
+        # record doesn't prove who saved it: another caller can have the same input and time.
+        if any(a.id == self._new.attempt_id for a in found.stages):
+            raise StateConflictError("this attempt was already started")
+        # A failed run without an attempt permits nothing, so it doesn't matter who saved it.
+        if self._refused is not None and self._refused == found.run:
+            return StartResult(run=self._refused, attempt=None)
+        return None
+
+    def apply(
+        self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime
+    ) -> StartResult:
+        found = _require_run(detail)
+        new, run, attempts = self._new, found.run, found.stages
+        _check_startable(new, run, attempts)
+        reason = refusal_reason(run, attempts, new.stage)
+        if reason is not None:
+            failed = _changed(
+                run,
+                status=RunStatus.FAILED,
+                failure_reason=reason,
+                updated_at=now,
+                finished_at=now,
+            )
+            self._refused = failed
+            _update(conn, "workflow_runs", run, failed)
+            return StartResult(run=failed, attempt=None)
+        first = new.attempt == 1
+        attempt = StageExecution(
+            id=new.attempt_id,
+            run_id=run.id,
+            stage=new.stage,
+            status=StageStatus.RUNNING,
+            agent_role=new.agent_role,
+            execution_mode=ExecutionMode.LIVE,
+            attempt=new.attempt,
+            started_at=now,
+            trigger_kind=AttemptTrigger.FIRST if first else AttemptTrigger.RECOVERY,
+            workspace_id=new.workspace_id,
+            prompt_version=new.prompt_version,
+            allowance_tokens=min(new.agent_token_limit, tokens_left(run, attempts)),
+            input_tokens=0,
+            output_tokens=0,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+        )
+        started = _changed(run, status=RunStatus.RUNNING, updated_at=now)
+        # The run first: the database accepts an attempt only in a running run.
+        _update(conn, "workflow_runs", run, started)
+        _insert(conn, "stage_executions", attempt)
+        return StartResult(run=started, attempt=attempt)
+
+
+def _check_startable(
+    new: NewAttempt, run: WorkflowRun, attempts: tuple[StageExecution, ...]
+) -> None:
+    """Refuse a Start that makes no sense in this state. The limits are checked separately."""
+    if run.status not in (RunStatus.RUNNING, RunStatus.PAUSED):
+        raise StateConflictError(f"the run is {run.status}, so no attempt can start")
+    if any(a.status is StageStatus.RUNNING for a in attempts):
+        raise StateConflictError("another attempt of this run is still running")
+    same_step = [a for a in attempts if a.stage is new.stage]
+    if any(a.status is StageStatus.SUCCEEDED for a in same_step):
+        raise StateConflictError("this step has already succeeded")
+    expected = max((a.attempt for a in same_step), default=0) + 1
+    if new.attempt != expected:
+        raise StateConflictError(f"the next attempt of this step is number {expected}")
+    if run.min_output_tokens is not None and new.agent_token_limit < run.min_output_tokens:
+        # A wrong setting, not a used-up budget, so the run must not fail because of it.
+        raise ValueError("agent_token_limit is below the run's min_output_tokens")
+
+
+# ----- Usage ------------------------------------------------------------------------------
+
+
+class _RecordUsage:
+    """Raises the usage of a running attempt, and the run's totals with it."""
+
+    def __init__(self, attempt_id: str, usage: TokenCounts) -> None:
+        self._attempt_id = attempt_id
+        self._usage = usage
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        return _read_run_of(conn, self._attempt_id)
+
+    def find_result(self, detail: RunDetail | None) -> StageExecution | None:
+        found, attempt = _find_attempt(detail, self._attempt_id)
+        if attempt.status is not StageStatus.RUNNING:
+            raise StateConflictError("the attempt has ended, so its usage is final")
+        same_usage = stored_usage(attempt) == self._usage
+        same_totals = _with_summary(found.run, found.stages) == found.run
+        return attempt if same_usage and same_totals else None
+
+    def apply(
+        self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime
+    ) -> StageExecution:
+        found, attempt = _find_attempt(detail, self._attempt_id)
+        stored, reported = stored_usage(attempt).model_dump(), self._usage.model_dump()
+        # Each category on its own, because a rise in one could hide a drop in another.
+        if any(reported[name] < stored[name] for name in stored):
+            raise StateConflictError("usage can't be lower than what is already stored")
+        updated = _changed(attempt, **reported)
+        others = [a for a in found.stages if a.id != attempt.id]
+        _update(conn, "stage_executions", attempt, updated)
+        run = _with_summary(found.run, (*others, updated), updated_at=now)
+        _update(conn, "workflow_runs", found.run, run)
+        return updated
+
+
+# ----- Stop -------------------------------------------------------------------------------
+
+
+class _Stop:
+    """Ends a running attempt without a result, and pauses or fails its run."""
+
+    def __init__(self, stop: StoppedAttempt) -> None:
+        self._stop = stop
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        return _read_run_of(conn, self._stop.attempt_id)
+
+    def find_result(self, detail: RunDetail | None) -> WorkflowRun | None:
+        found, stored = _find_attempt(detail, self._stop.attempt_id)
+        if stored.finished_at is None:
+            return None
+        # Calculate again what Stop would have saved at the stored time, and compare all of it.
+        # Charging a charged attempt again with the same report gives the same result.
+        attempt, run = self._records(found, stored, stored.finished_at)
+        if stored != attempt:
+            raise StateConflictError("the attempt has already ended in another way")
+        moved_on = any(a.started_at and a.started_at > stored.finished_at for a in found.stages)
+        # A later attempt is possible only if this Stop paused the run.
+        fits = run.status is RunStatus.PAUSED if moved_on else run == found.run
+        if not fits:
+            raise StateConflictError("the stored run doesn't match this stop")
+        return found.run
+
+    def apply(
+        self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime
+    ) -> WorkflowRun:
+        found, stored = _find_attempt(detail, self._stop.attempt_id)
+        attempt, run = self._records(found, stored, now)
+        # The attempt first: the database keeps a run running while one of its attempts is.
+        _update(conn, "stage_executions", stored, attempt)
+        _update(conn, "workflow_runs", found.run, run)
+        return run
+
+    def _records(
+        self, detail: RunDetail, stored: StageExecution, at: datetime
+    ) -> tuple[StageExecution, WorkflowRun]:
+        """The attempt and the run as they are right after this Stop."""
+        stop = self._stop
+        charge = determine_charge(stored, stop.report)
+        attempt = _changed(
+            stored,
+            status=stop.status,
+            finished_at=at,
+            error_code=stop.error_code,
+            model=stop.model,
+            **charge.usage.model_dump(),
+            open_reserved_tokens=charge.open_reserved_tokens,
+            charged_tokens=charge.charged_tokens,
+            charge_basis=charge.basis,
+        )
+        # At most one attempt runs at a time, so the start times give the order. If two were ever
+        # equal, counting the other attempt is the careful choice: leaving one out frees budget.
+        earlier = [
+            a
+            for a in detail.stages
+            if a.id != stored.id
+            and not (a.started_at and stored.started_at and a.started_at > stored.started_at)
+        ]
+        reason: RunFailureReason | None = failure_after_stop(
+            detail.run, earlier, attempt, token_limit_reached=stop.token_limit_reached
+        )
+        run = _with_summary(
+            detail.run,
+            (*earlier, attempt),
+            status=RunStatus.PAUSED if reason is None else RunStatus.FAILED,
+            failure_reason=reason,
+            updated_at=at,
+            finished_at=None if reason is None else at,
+        )
+        return attempt, run

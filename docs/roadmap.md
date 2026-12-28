@@ -268,10 +268,13 @@ completed the stage.
 *Step 4.5, engine:*
 - [ ] A run succeeds only when every step of its workflow has completed. That the database allows the change is never taken as proof.
 - [ ] An artifact's hash is checked every time before it is used.
+- [ ] The run's process lock is held from before Start until the attempt has ended, and every Start gets a new random attempt ID. The run store returns an attempt only after its own confirmed commit, but it doesn't know who owns one. Only the lock and the new ID prove that. Without that proof, no attempt is stopped with a charge of zero.
+- [ ] After an interrupted or uncertain Start, "no such attempt" means "never saved" only if the database is still the same file. The run store compares files only within one call.
 - [ ] Before every attempt, the attempt limit and the remaining budget are checked. After a crash, a person decides, and no model request is repeated automatically.
 
 *Step 4.7, command line:*
 - [ ] The private `data/live/` folder, with protection for the database, journal and lock files, exists before any command can create a live database or run live work.
+- [ ] Nobody else can replace the live database while a command works. The private folder prevents it for other users, and the documentation tells the owner not to restore a backup during a run. A test covers a file that is replaced between an interrupted Start and its Stop.
 - [ ] An existing live database is opened only with `open_existing_database`, which also works after a crash. `open_database` is only for creating one.
 - [ ] Errors are shown only as fixed text for each kind of error. The causes behind a store error, tracebacks and `ValidationError.errors()` can contain an idea, a stored record or model output, so they never reach the terminal or a log. A test plants a marker text in a stored record and checks every output, also for unexpected errors.
 - [ ] The run store's warning about a failed cleanup reaches the log with its fixed text. The JSON log currently ignores messages from other modules.

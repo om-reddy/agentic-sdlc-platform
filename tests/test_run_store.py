@@ -337,6 +337,6 @@ def test_a_setting_that_sqlite_does_not_answer_is_refused(name: str) -> None:
 
 def test_the_clock_must_know_its_time_zone(path: Path) -> None:
     store = RunStore(path, clock=lambda: datetime(2026, 12, 1))
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="timezone-aware"):
         store.create_run(make_new_run())
     assert content(path)["workflow_runs"] == []

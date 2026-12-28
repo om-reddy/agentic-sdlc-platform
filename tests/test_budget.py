@@ -11,11 +11,13 @@ from agentic_sdlc.domain.budget import (
     TokenCounts,
     UsageReport,
     determine_charge,
+    failure_after_stop,
     refusal_reason,
     tokens_left,
 )
 from agentic_sdlc.domain.models import (
     AgentRole,
+    AttemptTrigger,
     ChargeBasis,
     RunFailureReason,
     Stage,
@@ -250,6 +252,17 @@ def charged(tokens: int, **changes: Any) -> StageExecution:
     return make_live_attempt(**{**SUCCEEDED, **usage, **changes})
 
 
+def failed(tokens: int, **changes: Any) -> StageExecution:
+    """A failed attempt with this measured charge."""
+    return charged(tokens, **{"status": StageStatus.FAILED, "error_code": "x", **changes})
+
+
+def retry(number: int, **changes: Any) -> StageExecution:
+    """A failed attempt with this number."""
+    trigger = AttemptTrigger.FIRST if number == 1 else AttemptTrigger.RECOVERY
+    return failed(1, **{"attempt": number, "trigger_kind": trigger, **changes})
+
+
 INTAKE = charged(
     0,
     id="att_intake",
@@ -327,6 +340,66 @@ class TestRefusalReason:
         used = [make_live_attempt(**KILLED) for _ in range(3)]
         reason = refusal_reason(make_live_run(), used, Stage.REQUIREMENTS)
         assert reason is RunFailureReason.ATTEMPTS_EXHAUSTED
+
+
+class TestFailureAfterStop:
+    @pytest.mark.parametrize(
+        ("allowance", "token_limit_reached", "expected"),
+        [
+            (100_000, True, RunFailureReason.BUDGET_EXHAUSTED),  # it had everything that was left
+            (100_000, False, None),  # it stopped for another reason
+            (99_999, True, None),  # another attempt could have more
+        ],
+    )
+    def test_the_token_limit_counts_only_after_everything_that_was_left(
+        self, allowance: int, token_limit_reached: bool, expected: RunFailureReason | None
+    ) -> None:
+        run = make_live_run(token_budget=150_000)
+        earlier = [charged(50_000, id="att_0", stage=Stage.DESIGN)]
+        stopped = failed(10_000, allowance_tokens=allowance)
+        reason = failure_after_stop(run, earlier, stopped, token_limit_reached=token_limit_reached)
+        assert reason is expected
+
+    def test_the_stopped_attempt_counts_towards_the_limits(self) -> None:
+        run = make_live_run(max_attempts_per_step=1)
+        reason = failure_after_stop(run, [], failed(10), token_limit_reached=True)
+        assert reason is RunFailureReason.ATTEMPTS_EXHAUSTED
+
+    def test_a_missing_allowance_is_refused(self) -> None:
+        broken = failed(10).model_copy(update={"allowance_tokens": None})
+        with pytest.raises(ValueError, match="must have allowance_tokens"):
+            failure_after_stop(make_live_run(), [], broken, token_limit_reached=True)
+
+    @pytest.mark.parametrize("attempt", [make_live_attempt(), charged(10)])
+    def test_an_attempt_that_was_not_stopped_is_refused(self, attempt: StageExecution) -> None:
+        with pytest.raises(ValueError, match="was not stopped"):
+            failure_after_stop(make_live_run(), [], attempt, token_limit_reached=False)
+
+    def test_a_missing_charge_is_refused(self) -> None:
+        broken = failed(10).model_copy(update={"charged_tokens": None})
+        with pytest.raises(ValueError, match="must have charged_tokens"):
+            failure_after_stop(make_live_run(), [], broken, token_limit_reached=False)
+
+    def test_the_stopped_attempt_must_not_be_counted_twice(self) -> None:
+        stopped = failed(10)
+        with pytest.raises(ValueError, match="among the earlier"):
+            failure_after_stop(make_live_run(), [stopped], stopped, token_limit_reached=False)
+
+    @pytest.mark.parametrize("numbers", [[], [1], [2], [1, 1], [1, 2, 3]])
+    def test_an_incomplete_history_of_the_step_is_refused(self, numbers: list[int]) -> None:
+        earlier = [retry(number, id=f"old_{i}") for i, number in enumerate(numbers)]
+        run = make_live_run(max_attempts_per_step=9)
+        with pytest.raises(ValueError, match="not complete"):
+            failure_after_stop(run, earlier, retry(3), token_limit_reached=False)
+        assert (
+            failure_after_stop(
+                run,
+                [retry(2, id="old_2"), INTAKE, retry(1, id="old_1")],  # in any order
+                retry(3),
+                token_limit_reached=False,
+            )
+            is None
+        )
 
 
 class TestWrongRecordsAreRefused:

@@ -97,7 +97,7 @@ def determine_charge(attempt: StageExecution, report: UsageReport) -> Charge:
         raise ValueError("only a live attempt can be charged")
     allowance = _required(attempt.allowance_tokens, "allowance_tokens")
     reported, open_reserved = report.usage, report.open_reserved_tokens
-    known = _highest(_stored_usage(attempt), reported)
+    known = _highest(stored_usage(attempt), reported)
     never_dropped = known == reported  # every reported number is at least the stored one
 
     if never_dropped and open_reserved is not None:
@@ -155,6 +155,44 @@ def refusal_reason(
     return None
 
 
+def failure_after_stop(
+    run: WorkflowRun,
+    earlier: Sequence[StageExecution],
+    stopped: StageExecution,
+    *,
+    token_limit_reached: bool,
+) -> RunFailureReason | None:
+    """Why a run fails now that an attempt failed or was interrupted, or None if it can continue.
+
+    Args:
+        run: a live run.
+        earlier: all attempts of the run that started before ``stopped``, without ``stopped``. A
+            gap in the numbers of the same step is noticed. A missing attempt at another step
+            can't be, and would make the budget look larger.
+        stopped: the attempt that failed or was interrupted, with its final charge.
+        token_limit_reached: the attempt ended because its own token limit was used up. If it had
+            been given everything that was left, another attempt couldn't have more, so the run
+            fails even if a part of the budget was never used.
+
+    Raises:
+        ValueError: ``stopped`` hasn't ended in that way or has no charge, ``earlier`` isn't what it
+            must be, or for the reasons of ``tokens_left``.
+    """
+    if stopped.status not in (StageStatus.FAILED, StageStatus.INTERRUPTED):
+        raise ValueError(f"a {stopped.status} attempt was not stopped")
+    if any(attempt.id == stopped.id for attempt in earlier):
+        raise ValueError("the stopped attempt must not be among the earlier ones")
+    same_step = sorted(attempt.attempt for attempt in earlier if attempt.stage is stopped.stage)
+    if same_step != list(range(1, stopped.attempt)):
+        raise ValueError("the earlier attempts of the stopped step are not complete")
+    reason = refusal_reason(run, (*earlier, stopped), stopped.stage)
+    if reason is None and token_limit_reached:
+        allowance = _required(stopped.allowance_tokens, "allowance_tokens")
+        if allowance >= tokens_left(run, earlier):
+            return RunFailureReason.BUDGET_EXHAUSTED
+    return reason
+
+
 def _required(value: int | None, name: str) -> int:
     """Return a number that a live record must have, or refuse to calculate without it.
 
@@ -166,7 +204,12 @@ def _required(value: int | None, name: str) -> int:
     return value
 
 
-def _stored_usage(attempt: StageExecution) -> TokenCounts:
+def stored_usage(attempt: StageExecution) -> TokenCounts:
+    """The usage that is stored with a live attempt.
+
+    Raises:
+        ValueError: the attempt lacks one of the four numbers.
+    """
     return TokenCounts(
         input_tokens=_required(attempt.input_tokens, "input_tokens"),
         output_tokens=_required(attempt.output_tokens, "output_tokens"),
@@ -200,7 +243,7 @@ def _counted_tokens(attempt: StageExecution) -> int:
     if attempt.status is not StageStatus.RUNNING:
         return _required(attempt.charged_tokens, "charged_tokens")
     allowance = _required(attempt.allowance_tokens, "allowance_tokens")
-    return max(allowance, _stored_usage(attempt).total)
+    return max(allowance, stored_usage(attempt).total)
 
 
 def _check_records(run: WorkflowRun, attempts: Sequence[StageExecution]) -> None:

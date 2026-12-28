@@ -14,13 +14,15 @@ from typing import Any
 
 import pytest
 
-from agentic_sdlc.domain.models import RunDetail, StageExecution, WorkflowRun
+from agentic_sdlc.domain.models import RunDetail, RunStatus, StageExecution, WorkflowRun
 from agentic_sdlc.storage import run_store
 from agentic_sdlc.storage.database import connect, primary_error_code, utc_text
 from agentic_sdlc.storage.run_store import (
     NotSavedError,
+    RunNotFoundError,
     RunStore,
     SaveUncertainError,
+    StartResult,
     StateConflictError,
 )
 from agentic_sdlc.storage.schema import (
@@ -29,7 +31,15 @@ from agentic_sdlc.storage.schema import (
     open_database,
     open_existing_database,
 )
-from factories import T0, make_live_artifact, make_live_attempt, make_new_run
+from factories import (
+    T0,
+    make_counts,
+    make_live_artifact,
+    make_live_attempt,
+    make_new_attempt,
+    make_new_run,
+    make_stop,
+)
 from test_run_store import content, run_sql
 
 RealCommit = Callable[[], None]
@@ -69,6 +79,20 @@ class Commits:
         self.open_connections: set[int] = set()
         self.fail_at_write: int | None = None
         self.writes = 0
+
+
+def before_second_look(
+    patch: pytest.MonkeyPatch, commits: Commits, action: Callable[[], object]
+) -> None:
+    """Do something once, after the next commit and before the store opens a new connection."""
+    opened, count, waiting = store_opens_with(), commits.count, [action]
+
+    def open_after_action(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if commits.count == count + 1 and waiting:
+            waiting.pop()()  # removed first, because the action can open connections itself
+        return opened(*args, **kwargs)
+
+    patch.setattr(run_store, "open_existing_database", open_after_action)
 
 
 @pytest.fixture
@@ -237,10 +261,11 @@ class TestUncertainCommit:
 class Touch:
     """A minimal change of an existing run, to test the rules that Create can't reach."""
 
-    run_id = "run_live"
-
     def __init__(self) -> None:
         self.applied = 0
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        return run_store._read_run(conn, "run_live")
 
     def find_result(self, detail: RunDetail | None) -> WorkflowRun | None:
         return None  # never recognizes itself
@@ -523,6 +548,308 @@ class TestErrorAfterACommit:
         assert content(path)["workflow_runs"] == []
 
 
+def start(store: RunStore) -> object:
+    return store.start_attempt(make_new_attempt(2))
+
+
+def start_without_budget(store: RunStore) -> object:
+    return store.start_attempt(make_new_attempt(2))
+
+
+def record(store: RunStore) -> None:
+    store.record_usage("att_1", make_counts(50, 20))
+
+
+def stop(store: RunStore) -> object:
+    return store.stop_attempt(make_stop(usage=make_counts(50, 20), open_reserved=0))
+
+
+def prepare(path: Path, operation: Callable[[RunStore], object]) -> None:
+    """Bring a new database into the state that the operation needs."""
+    store = RunStore(path, clock=lambda: T0)
+    store.create_run(make_new_run())
+    if operation is start:
+        return prepare_paused(store)
+    store.start_attempt(make_new_attempt())
+    if operation is start_without_budget:
+        # The database doesn't know the budget rule, so a run can be paused with too little left.
+        run_sql(
+            path,
+            "UPDATE stage_executions SET status = 'failed', error_code = 'x', finished_at = ?, "
+            "charged_tokens = 199999, charge_basis = 'conservative' WHERE id = 'att_1'",
+            utc_text(T0 + timedelta(seconds=1)),
+        )
+    return None
+
+
+def prepare_paused(store: RunStore) -> None:
+    store.start_attempt(make_new_attempt())
+    store.stop_attempt(make_stop(usage=make_counts(10, 5), open_reserved=0))
+
+
+OPERATIONS = pytest.mark.parametrize(
+    ("operation", "statements"),
+    [(start, 2), (start_without_budget, 1), (record, 2), (stop, 2)],
+    ids=lambda value: getattr(value, "__name__", ""),
+)
+FOUND_LATER = pytest.mark.parametrize(
+    ("operation", "statements"),
+    [(start_without_budget, 1), (record, 2), (stop, 2)],  # not Start: see TestAuthorization
+    ids=lambda value: getattr(value, "__name__", ""),
+)
+
+
+class TestStartUsageAndStop:
+    """The same guarantees as for Create, for every other operation."""
+
+    @OPERATIONS
+    def test_a_failure_after_any_statement_leaves_nothing(
+        self,
+        path: Path,
+        store: RunStore,
+        commits: Commits,
+        operation: Callable[[RunStore], object],
+        statements: int,
+    ) -> None:
+        prepare(path, operation)
+        before = content(path)
+        for write in range(1, statements + 1):
+            commits.writes, commits.count, commits.fail_at_write = 0, 0, write
+            with pytest.raises(NotSavedError):
+                operation(store)
+            assert content(path) == before
+            assert (commits.count, commits.open_connections) == (0, set())
+        commits.writes, commits.fail_at_write = 0, None
+        operation(store)
+        assert commits.writes == statements  # so every statement was covered
+
+    @FOUND_LATER
+    def test_a_saved_change_is_recognized(
+        self,
+        path: Path,
+        store: RunStore,
+        commits: Commits,
+        operation: Callable[[RunStore], object],
+        statements: int,
+    ) -> None:
+        prepare(path, operation)
+        commits.writes, commits.count = 0, 0
+        states: list[object] = []
+
+        def save_and_fail(commit: RealCommit) -> None:
+            commit()
+            states.append(content(path))
+            raise failure(sqlite3.SQLITE_IOERR)
+
+        commits.plan = [save_and_fail]
+        operation(store)
+        assert (commits.count, commits.writes) == (1, statements)
+        assert states == [content(path)]
+
+    @OPERATIONS
+    def test_an_unsaved_change_is_tried_again(
+        self,
+        path: Path,
+        store: RunStore,
+        commits: Commits,
+        operation: Callable[[RunStore], object],
+        statements: int,
+    ) -> None:
+        prepare(path, operation)
+        commits.writes, commits.count = 0, 0
+        commits.plan = [not_saved]
+        operation(store)
+        assert (commits.count, commits.writes) == (2, 2 * statements)
+
+    @OPERATIONS
+    def test_a_missing_run_after_an_uncertain_commit_is_uncertain(
+        self,
+        path: Path,
+        store: RunStore,
+        commits: Commits,
+        operation: Callable[[RunStore], object],
+        statements: int,
+    ) -> None:
+        # Not "no such run": the file was replaced, so nobody knows what happened to the change.
+        prepare(path, operation)
+        other = path.with_name("other.sqlite3")
+        open_database(other, DatabaseKind.LIVE).close()
+
+        def replace(commit: RealCommit) -> None:
+            os.replace(other, path)
+            raise failure(sqlite3.SQLITE_IOERR)
+
+        commits.plan = [replace]
+        with pytest.raises(SaveUncertainError):
+            operation(store)
+
+    def test_an_interrupted_start_can_be_stopped_with_a_charge_of_zero(
+        self, path: Path, store: RunStore, commits: Commits
+    ) -> None:
+        # The case of ADR-0012, section 2: the same process, which certainly sent no request.
+        def commit_then_interrupt(commit: RealCommit) -> None:
+            commit()
+            raise KeyboardInterrupt
+
+        prepare(path, start)
+        commits.plan = [commit_then_interrupt]
+        with pytest.raises(KeyboardInterrupt):
+            start(store)
+        with pytest.raises(StateConflictError):  # a repeated Start is no permission
+            start(store)
+        nothing_sent = make_stop(2, usage=make_counts(), open_reserved=0, error_code="interrupted")
+        assert store.stop_attempt(nothing_sent).status is RunStatus.PAUSED
+        detail = store.get_run("run_live")
+        assert detail is not None
+        assert detail.stages[-1].charged_tokens == 0
+
+    def test_a_start_that_was_never_saved_has_nothing_to_stop(
+        self, path: Path, store: RunStore, commits: Commits
+    ) -> None:
+        def interrupt(commit: RealCommit) -> None:
+            raise KeyboardInterrupt
+
+        prepare(path, start)
+        before = content(path)
+        commits.plan = [interrupt]
+        with pytest.raises(KeyboardInterrupt):
+            start(store)
+        with pytest.raises(RunNotFoundError):
+            store.stop_attempt(make_stop(2, usage=make_counts(), open_reserved=0))
+        assert content(path) == before
+
+
+class TestAuthorization:
+    """At most one caller may ever get the permission to work on an attempt."""
+
+    @pytest.mark.parametrize("set_back", [timedelta(0), timedelta(days=1)])
+    def test_two_callers_with_the_same_input(
+        self,
+        path: Path,
+        commits: Commits,
+        monkeypatch: pytest.MonkeyPatch,
+        set_back: timedelta,
+    ) -> None:
+        # A's commit fails and saves nothing. Before A looks again, B saves exactly the same
+        # records at the same time. Their content can't show whose they are.
+        RunStore(path, clock=lambda: T0).create_run(make_new_run())
+        a, b = (RunStore(path, clock=lambda: T0 - set_back) for _ in range(2))
+        results: list[StartResult] = []
+        before_second_look(
+            monkeypatch, commits, lambda: results.append(b.start_attempt(make_new_attempt()))
+        )
+        commits.plan = [not_saved]
+        with pytest.raises(SaveUncertainError):
+            a.start_attempt(make_new_attempt())
+        assert [result.attempt is not None for result in results] == [True]
+
+    def test_an_attempt_that_is_only_found_later_is_not_returned(
+        self, path: Path, store: RunStore, commits: Commits
+    ) -> None:
+        prepare(path, start)
+        commits.writes, commits.count = 0, 0
+        commits.plan = [saved_but_reported_as_failed]
+        with pytest.raises(SaveUncertainError):
+            start(store)
+        assert (commits.count, commits.writes) == (1, 2)
+        # It is stored and holds its allowance until it is stopped.
+        detail = store.get_run("run_live")
+        assert detail is not None
+        assert detail.stages[-1].allowance_tokens == 100_000
+        store.stop_attempt(make_stop(2))
+
+    def test_another_failure_of_the_run_is_not_this_refusal(
+        self,
+        path: Path,
+        store: RunStore,
+        commits: Commits,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        prepare(path, start_without_budget)
+        time = utc_text(T0 + timedelta(minutes=1))
+        before_second_look(
+            monkeypatch,
+            commits,
+            lambda: run_sql(
+                path,
+                "UPDATE workflow_runs SET status = 'failed', failure_reason = 'damaged_data', "
+                "finished_at = ?, updated_at = ?",
+                time,
+                time,
+            ),
+        )
+        commits.plan = [not_saved]
+        with pytest.raises(SaveUncertainError):
+            start_without_budget(store)
+
+    def test_an_attempt_after_a_proven_failure_is_returned(
+        self, path: Path, store: RunStore, commits: Commits
+    ) -> None:
+        # The second look finds the old state, and the second commit is confirmed: no doubt left.
+        prepare(path, start)
+        commits.plan = [not_saved]
+        assert store.start_attempt(make_new_attempt(2)).attempt is not None
+
+
+class TestUncertainStop:
+    """After an uncertain commit, the complete effects of a Stop must be stored."""
+
+    STOP = make_stop(usage=make_counts(50, 20), open_reserved=0, model="m")
+
+    def stop_after(
+        self, store: RunStore, commits: Commits, meanwhile: Callable[[], object], *, saved: bool
+    ) -> WorkflowRun:
+        """Stop with an uncertain commit, while someone else does something."""
+
+        def commit_and_fail(commit: RealCommit) -> None:
+            if saved:
+                commit()
+            raise failure(sqlite3.SQLITE_IOERR)
+
+        commits.plan = [commit_and_fail]
+        with pytest.MonkeyPatch.context() as patch:
+            before_second_look(patch, commits, meanwhile)
+            return store.stop_attempt(self.STOP)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"status": "interrupted"},
+            {"error_code": "other"},
+            {"model": "other"},
+            {"usage": make_counts(20, 50)},
+            {"open_reserved": 1},
+            {"token_limit_reached": True},  # an equal attempt, but the run failed
+        ],
+        ids=str,
+    )
+    def test_another_end_is_not_mistaken_for_it(
+        self, path: Path, store: RunStore, commits: Commits, change: dict[str, Any]
+    ) -> None:
+        store.create_run(make_new_run(token_budget=100_000))
+        store.start_attempt(make_new_attempt())
+        same: dict[str, Any] = {"usage": make_counts(50, 20), "open_reserved": 0, "model": "m"}
+        other = make_stop(**{**same, **change})
+        with pytest.raises(SaveUncertainError):
+            self.stop_after(store, commits, lambda: store.stop_attempt(other), saved=False)
+
+    def test_it_is_recognized_after_the_run_has_moved_on(
+        self, path: Path, store: RunStore, commits: Commits
+    ) -> None:
+        store.create_run(make_new_run())
+        store.start_attempt(make_new_attempt())
+
+        def next_attempt() -> None:
+            store.start_attempt(make_new_attempt(2))
+            store.record_usage("att_2", make_counts(7))
+
+        run = self.stop_after(store, commits, next_attempt, saved=True)
+        detail = store.get_run("run_live")
+        assert detail is not None
+        assert run == detail.run
+        assert run.status is RunStatus.RUNNING
+
+
 class TestReplacedFile:
     @pytest.mark.parametrize("copy_has_the_run", [False, True])
     def test_after_an_uncertain_commit_it_proves_nothing(
@@ -683,7 +1010,7 @@ class TestUpdateWithoutChanges:
         intake = stored_intake(store)
         before = content(path)
         conn = connect(path)
-        run_store._update_attempt(conn, intake, intake)
+        run_store._update(conn, "stage_executions", intake, intake)
         conn.commit()
         conn.close()
         assert content(path) == before
@@ -696,7 +1023,7 @@ class TestUpdateWithoutChanges:
         expected = StageExecution.model_validate({**stored_intake(store).model_dump(), **other})
         conn = connect(path)
         with pytest.raises(StateConflictError):
-            run_store._update_attempt(conn, expected, expected)
+            run_store._update(conn, "stage_executions", expected, expected)
         conn.close()
 
 
