@@ -1,12 +1,13 @@
 """Tests for database initialization and the repository layer."""
 
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
 from agentic_sdlc.domain.models import ExecutionMode, RunDetail, RunStatus
-from agentic_sdlc.storage.database import IN_MEMORY, connect
+from agentic_sdlc.services.runs import RunFilters, load_runs_page
+from agentic_sdlc.storage.database import IN_MEMORY, connect, utc_text
 from agentic_sdlc.storage.repository import WorkflowRepository
 from agentic_sdlc.storage.schema import SCHEMA_VERSION, TABLES, DatabaseKind, initialize_schema
 from factories import (
@@ -114,6 +115,95 @@ class TestRepository:
 
         for table in TABLES:  # child records are deleted with their run
             assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+# Demo times are whole seconds without decimals. Live times will always have six decimals.
+BOUND = datetime(2026, 12, 2, tzinfo=UTC)
+BEFORE_THE_BOUND = ("2026-12-01T23:59:59Z", "2026-12-01T23:59:59.999999Z")
+AT_THE_BOUND = ("2026-12-02T00:00:00Z", "2026-12-02T00:00:00.000000Z")
+AFTER_THE_BOUND = ("2026-12-02T00:00:00.000001Z", "2026-12-02T00:00:01Z")
+
+
+class TestUtcText:
+    def test_there_are_always_six_decimals(self) -> None:
+        assert utc_text(BOUND) == "2026-12-02T00:00:00.000000Z"
+        assert utc_text(BOUND + timedelta(milliseconds=500)) == "2026-12-02T00:00:00.500000Z"
+
+    def test_text_order_is_time_order(self) -> None:
+        steps = [timedelta(microseconds=n) for n in (-1, 0, 1, 10, 500_000, 999_999, 1_000_000)]
+        texts = [utc_text(BOUND + step) for step in steps]
+        assert texts == sorted(texts)
+
+    def test_other_time_zones_are_converted(self) -> None:
+        elsewhere = BOUND.astimezone(timezone(timedelta(hours=-8)))
+        assert utc_text(elsewhere) == utc_text(BOUND)
+
+    def test_a_time_without_a_zone_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="timezone-aware"):
+            utc_text(datetime(2026, 12, 2))
+
+
+class TestDateFilterWithBothTimeFormats:
+    """Times are compared as text, so a bound must sort correctly against both formats."""
+
+    @pytest.fixture
+    def mixed(self, repo: WorkflowRepository, conn: sqlite3.Connection) -> WorkflowRepository:
+        """One run for each stored time above. The run's ID is that time."""
+        repo.add_feature_request(make_feature_request())
+        for text in (*BEFORE_THE_BOUND, *AT_THE_BOUND, *AFTER_THE_BOUND):
+            repo.save_run(make_run_detail(text, started_at=BOUND))
+            conn.execute("UPDATE workflow_runs SET started_at = ? WHERE id = ?", (text, text))
+        conn.commit()
+        return repo
+
+    def test_from_includes_a_run_exactly_at_the_bound(self, mixed: WorkflowRepository) -> None:
+        found = {run.id for run in mixed.list_runs(started_from=BOUND)}
+        assert found == {*AT_THE_BOUND, *AFTER_THE_BOUND}
+        assert mixed.count_runs(started_from=BOUND) == 4
+
+    def test_before_excludes_a_run_exactly_at_the_bound(self, mixed: WorkflowRepository) -> None:
+        found = {run.id for run in mixed.list_runs(started_before=BOUND)}
+        assert found == set(BEFORE_THE_BOUND)
+        assert mixed.count_runs(started_before=BOUND) == 2
+
+    def test_a_bound_in_another_time_zone_is_the_same_moment(
+        self, mixed: WorkflowRepository
+    ) -> None:
+        elsewhere = BOUND.astimezone(timezone(timedelta(hours=5, minutes=30)))
+        assert mixed.count_runs(started_from=elsewhere) == 4
+        assert mixed.count_runs(started_before=elsewhere) == 2
+
+    @pytest.mark.parametrize("bound", ["started_from", "started_before"])
+    def test_a_bound_with_a_fraction_of_a_second_is_refused(
+        self, mixed: WorkflowRepository, bound: str
+    ) -> None:
+        # "00:00:00Z" sorts after "00:00:00.500000Z", so the result would be wrong.
+        fraction = {bound: BOUND + timedelta(milliseconds=500)}
+        with pytest.raises(ValueError, match="whole seconds"):
+            mixed.list_runs(**fraction)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="whole seconds"):
+            mixed.count_runs(**fraction)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("text", AT_THE_BOUND)
+    def test_a_run_at_midnight_belongs_only_to_the_day_that_begins(
+        self, live_conn: sqlite3.Connection, text: str
+    ) -> None:
+        # The whole path of the runs page, with a live run.
+        for table, record, changes in (
+            ("feature_requests", make_live_feature_request(), {}),
+            ("workflow_runs", make_live_run(), {"started_at": text}),
+        ):
+            row = {**record.model_dump(mode="json"), **changes}
+            marks = ", ".join("?" for _ in row)
+            live_conn.execute(
+                f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})", tuple(row.values())
+            )
+        repo = WorkflowRepository(live_conn)
+        totals = [
+            load_runs_page(repo, RunFilters(date_from=day, date_to=day)).total
+            for day in (date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3))
+        ]
+        assert totals == [0, 1, 0]
 
 
 class TestLiveRecordsAreNotWrittenHere:

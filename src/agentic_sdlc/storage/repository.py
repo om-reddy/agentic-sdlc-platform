@@ -14,7 +14,7 @@ applies their rules.
 
 import sqlite3
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 
 from pydantic import BaseModel
 
@@ -34,6 +34,7 @@ from agentic_sdlc.domain.models import (
     StageStatus,
     WorkflowRun,
 )
+from agentic_sdlc.storage.database import utc_text
 from agentic_sdlc.storage.schema import DatabaseKind, database_kind
 
 
@@ -42,11 +43,19 @@ def _placeholders(values: Sequence[object]) -> str:
     return ", ".join("?" for _ in values)
 
 
-def _timestamp_param(value: datetime) -> str:
-    """Format a timestamp exactly as stored (UTC, ISO 8601, ``Z`` suffix) for comparisons."""
-    if value.tzinfo is None:
-        raise ValueError("timestamp filters must be timezone-aware")
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+def _time_bound(value: datetime) -> str:
+    """A date filter's bound as text that compares correctly with both stored formats.
+
+    Demo times are whole seconds without decimals, and live times always have six decimals. At the
+    bound itself, ``00Z`` sorts after ``00.000000Z``, because "Z" comes after "." in text order.
+    So both formats are included by ``>=`` and excluded by ``<``, as they should be. The
+    bound ``00Z`` would get this wrong for live times.
+
+    This works only for whole seconds: ``00Z`` also sorts after ``00.500000Z``, which is later.
+    """
+    if value.microsecond:
+        raise ValueError("a time filter must be in whole seconds")
+    return utc_text(value)
 
 
 class WorkflowRepository:
@@ -130,7 +139,7 @@ class WorkflowRepository:
         """Return runs, newest first, optionally filtered and paginated.
 
         ``started_from`` is inclusive and ``started_before`` is exclusive, so consecutive
-        date ranges never overlap.
+        date ranges never overlap. Both must be timezone-aware and in whole seconds.
         """
         where, params = self._run_filters(status, execution_mode, started_from, started_before)
         sql = f"SELECT * FROM workflow_runs{where} ORDER BY started_at DESC, id DESC"
@@ -352,10 +361,10 @@ class WorkflowRepository:
             params.append(execution_mode.value)
         if started_from is not None:
             clauses.append("started_at >= ?")
-            params.append(_timestamp_param(started_from))
+            params.append(_time_bound(started_from))
         if started_before is not None:
             clauses.append("started_at < ?")
-            params.append(_timestamp_param(started_before))
+            params.append(_time_bound(started_before))
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 

@@ -1,6 +1,7 @@
-"""Opening SQLite connections with the settings this project relies on."""
+"""Opening SQLite connections with the settings this project relies on, and times as text."""
 
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 IN_MEMORY = ":memory:"
@@ -14,6 +15,16 @@ _REQUIRED_SETTINGS: dict[str, int] = {
 
 MINIMUM_SQLITE = (3, 37, 0)
 """The first SQLite version with STRICT tables. The library comes with the Python in use."""
+
+
+def utc_text(value: datetime) -> str:
+    """A time as UTC text that always has six decimals, such as ``2026-12-01T09:00:00.000000Z``.
+
+    Times are compared as text. With a fixed number of decimals, text order is time order.
+    """
+    if value.tzinfo is None:
+        raise ValueError("a time must be timezone-aware")
+    return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 class IntegritySettingError(RuntimeError):
