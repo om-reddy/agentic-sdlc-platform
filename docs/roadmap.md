@@ -273,6 +273,8 @@ completed the stage.
 *Step 4.7, command line:*
 - [ ] The private `data/live/` folder, with protection for the database, journal and lock files, exists before any command can create a live database or run live work.
 - [ ] An existing live database is opened only with `open_existing_database`, which also works after a crash. `open_database` is only for creating one.
+- [ ] Errors are shown only as fixed text for each kind of error. The causes behind a store error, tracebacks and `ValidationError.errors()` can contain an idea, a stored record or model output, so they never reach the terminal or a log. A test plants a marker text in a stored record and checks every output, also for unexpected errors.
+- [ ] The run store's warning about a failed cleanup reaches the log with its fixed text. The JSON log currently ignores messages from other modules.
 - [ ] A diagnosis on request, never as part of each operation: SQLite's `integrity_check` and `foreign_key_check`, valid records, and the hash of every artifact. The schema check proves only that the tables and rules are the expected ones. The run store validates the records it uses, whatever this diagnosis says. Damage is reported and never repaired automatically.
 
 **Key concepts:** deterministic workflows vs. autonomous agents, state machines, persistence, resumability and idempotency, typed step contracts, basic SQL.

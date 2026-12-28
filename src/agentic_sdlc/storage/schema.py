@@ -545,8 +545,8 @@ def open_existing_database(
 
     Raises:
         UnsupportedDatabaseError: the file is missing, unreadable or not a current ``kind`` one.
-        sqlite3.OperationalError: a lock conflict. Usually another connection held its lock longer
-            than ``wait_seconds`` (see ``is_lock_conflict``).
+        sqlite3.OperationalError: a lock conflict. Usually another connection held its lock for
+            ``wait_seconds``, but SQLite can give up sooner (see ``is_lock_conflict``).
     """
     file = Path(path)
     if not file.is_file():

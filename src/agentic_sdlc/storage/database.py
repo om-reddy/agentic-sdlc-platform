@@ -13,6 +13,12 @@ _REQUIRED_SETTINGS: dict[str, int] = {
     "ignore_check_constraints": 0,  # CHECK rules are applied
 }
 
+_DURABLE_SETTINGS: dict[str, int | str] = {
+    "synchronous": 3,  # EXTRA
+    "fullfsync": 1,
+    "journal_mode": "delete",
+}
+
 MINIMUM_SQLITE = (3, 37, 0)
 """The first SQLite version with STRICT tables. The library comes with the Python in use."""
 
@@ -46,8 +52,9 @@ def primary_error_code(error: sqlite3.Error) -> int | None:
 def is_lock_conflict(error: sqlite3.Error) -> bool:
     """Whether the database is fine but someone else is using it. Never proof of damage.
 
-    - ``SQLITE_BUSY``: another connection holds a lock. SQLite has already waited for the
-      connection's ``wait_seconds``. Trying again later can help.
+    - ``SQLITE_BUSY``: another connection holds a lock. SQLite usually waits for the connection's
+      ``wait_seconds`` first, but can also give up at once, for example if waiting could never
+      help because two connections wait for each other. Trying again later can help.
     - ``SQLITE_LOCKED``: a conflict within one connection or a shared cache. SQLite doesn't wait,
       and waiting doesn't help. This project uses no shared cache, so it would be our own mistake.
 
@@ -63,9 +70,42 @@ def verify_integrity_settings(conn: sqlite3.Connection) -> None:
     keys on inside a transaction is silently ignored. Reading them back is the only proof.
     """
     for name, required in _REQUIRED_SETTINGS.items():
-        row = conn.execute(f"PRAGMA {name}").fetchone()
-        if row is None or row[0] != required:
-            raise IntegritySettingError(f"SQLite setting {name} must be {required}")
+        _require_setting(conn, name, required)
+
+
+def _require_setting(conn: sqlite3.Connection, name: str, required: int | str) -> None:
+    # SQLite answers with no row at all, not with an error, if it doesn't know a setting.
+    row = conn.execute(f"PRAGMA {name}").fetchone()
+    if row is None or row[0] != required:
+        raise IntegritySettingError(f"SQLite setting {name} must be {required}")
+
+
+def require_durable_writes(conn: sqlite3.Connection) -> None:
+    """Make a confirmed commit as safe as SQLite can, or raise ``IntegritySettingError``.
+
+    - ``synchronous = EXTRA`` also saves the folder's change that completes a commit. Without it,
+      the last commit before a power loss may be missing afterwards.
+    - ``fullfsync = ON`` asks the drive to empty its own cache. Only macOS supports this. Elsewhere
+      the setting reads back as on, but has no effect.
+    - ``journal_mode = delete`` is what these rules assume. It is checked and not changed, because
+      it is stored in the file.
+
+    This lowers the risk of losing a confirmed change. It can't remove it, because the drive and the
+    filesystem must also keep their promises. Call it outside a transaction.
+    """
+    conn.execute("PRAGMA synchronous = EXTRA")
+    conn.execute("PRAGMA fullfsync = ON")
+    verify_durable_writes(conn)
+
+
+def verify_durable_writes(conn: sqlite3.Connection) -> None:
+    """Read the settings of ``require_durable_writes`` back, and raise if one is wrong.
+
+    Another program can change the journal mode, because it is stored in the file. So this is also
+    called inside a transaction, after its first read, when nobody can change the file any more.
+    """
+    for name, required in _DURABLE_SETTINGS.items():
+        _require_setting(conn, name, required)
 
 
 def connect(
@@ -89,7 +129,8 @@ def connect(
     - For a writable file database, the file and its parent folder are created if they are
       missing. ``create=False`` fails instead, so a lost database is never replaced by an empty
       one.
-    - ``wait_seconds`` is how long SQLite waits for another connection's lock before it fails.
+    - ``wait_seconds`` is the longest time that SQLite waits for another connection's lock before
+      it fails. It can also fail sooner (see ``is_lock_conflict``).
     """
     if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
         needed = ".".join(map(str, MINIMUM_SQLITE))

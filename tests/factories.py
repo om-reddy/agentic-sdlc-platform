@@ -24,6 +24,7 @@ from agentic_sdlc.domain.models import (
     WorkflowRun,
     hash_content,
 )
+from agentic_sdlc.storage.run_store import NewRun
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 FIXED_DATE = date(2026, 12, 15)  # web tests never depend on the real current date
@@ -253,3 +254,23 @@ def make_live_artifact(**overrides: Any) -> Artifact:
         "content_sha256": hash_content(content),
     }
     return Artifact(**{**data, **overrides})
+
+
+# ----- Run store input (Step 4.4) ---------------------------------------------------------
+
+
+def make_new_run(**overrides: Any) -> NewRun:
+    data: dict[str, Any] = {
+        "run_id": "run_live",
+        "feature_request_id": "fr_test",
+        "intake_attempt_id": "att_intake",
+        "title": "Customer wishlist",
+        "summary": "Let customers save books to a wishlist.",
+        "requested_by": "Storefront Product",
+        "priority": Priority.HIGH,
+        "workflow_version": "1",
+        "max_attempts_per_step": 3,
+        "token_budget": 200_000,
+        "min_output_tokens": 2_000,
+    }
+    return NewRun(**{**data, **overrides})
