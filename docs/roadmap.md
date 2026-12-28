@@ -270,6 +270,11 @@ completed the stage.
 - [ ] An artifact's hash is checked every time before it is used.
 - [ ] Before every attempt, the attempt limit and the remaining budget are checked. After a crash, a person decides, and no model request is repeated automatically.
 
+*Step 4.7, command line:*
+- [ ] The private `data/live/` folder, with protection for the database, journal and lock files, exists before any command can create a live database or run live work.
+- [ ] An existing live database is opened only with `open_existing_database`, which also works after a crash. `open_database` is only for creating one.
+- [ ] A diagnosis on request, never as part of each operation: SQLite's `integrity_check` and `foreign_key_check`, valid records, and the hash of every artifact. The schema check proves only that the tables and rules are the expected ones. The run store validates the records it uses, whatever this diagnosis says. Damage is reported and never repaired automatically.
+
 **Key concepts:** deterministic workflows vs. autonomous agents, state machines, persistence, resumability and idempotency, typed step contracts, basic SQL.
 
 **Demonstration:** start a wishlist run, stop it partway through, then resume it from the saved step. `runs list` shows the history and status of each run, and `agentic-sdlc-web --live` shows the same run in the local dashboard.

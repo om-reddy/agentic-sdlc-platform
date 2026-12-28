@@ -22,13 +22,38 @@ def utc_text(value: datetime) -> str:
 
     Times are compared as text. With a fixed number of decimals, text order is time order.
     """
-    if value.tzinfo is None:
+    # utcoffset() is None without a time zone, and also with one that doesn't know its offset.
+    # Python would then silently use this computer's own time zone.
+    if value.utcoffset() is None:
         raise ValueError("a time must be timezone-aware")
     return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 class IntegritySettingError(RuntimeError):
     """A connection doesn't have the SQLite settings that protect the data."""
+
+
+def primary_error_code(error: sqlite3.Error) -> int | None:
+    """SQLite's general error code, such as ``sqlite3.SQLITE_BUSY``.
+
+    SQLite adds details in the higher bits, so ``error.sqlite_errorcode`` alone rarely matches.
+    None means that Python's own module raised the error.
+    """
+    code = getattr(error, "sqlite_errorcode", None)
+    return None if code is None else code & 0xFF
+
+
+def is_lock_conflict(error: sqlite3.Error) -> bool:
+    """Whether the database is fine but someone else is using it. Never proof of damage.
+
+    - ``SQLITE_BUSY``: another connection holds a lock. SQLite has already waited for the
+      connection's ``wait_seconds``. Trying again later can help.
+    - ``SQLITE_LOCKED``: a conflict within one connection or a shared cache. SQLite doesn't wait,
+      and waiting doesn't help. This project uses no shared cache, so it would be our own mistake.
+
+    A caller decides separately whether to try again, and only ever for ``SQLITE_BUSY``.
+    """
+    return primary_error_code(error) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def verify_integrity_settings(conn: sqlite3.Connection) -> None:
@@ -44,7 +69,12 @@ def verify_integrity_settings(conn: sqlite3.Connection) -> None:
 
 
 def connect(
-    path: str | Path, *, read_only: bool = False, check_same_thread: bool = True
+    path: str | Path,
+    *,
+    read_only: bool = False,
+    create: bool = True,
+    check_same_thread: bool = True,
+    wait_seconds: float = 5.0,
 ) -> sqlite3.Connection:
     """Open a SQLite connection configured for this project.
 
@@ -56,21 +86,27 @@ def connect(
     - ``check_same_thread=False`` allows the connection to be used from a different thread
       than the one that opened it. Only use it when the connection is still never used by
       two threads at the same time (for example, one connection per web request).
-    - For a writable file database, the parent folder is created if it is missing.
+    - For a writable file database, the file and its parent folder are created if they are
+      missing. ``create=False`` fails instead, so a lost database is never replaced by an empty
+      one.
+    - ``wait_seconds`` is how long SQLite waits for another connection's lock before it fails.
     """
     if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
         needed = ".".join(map(str, MINIMUM_SQLITE))
         raise RuntimeError(f"SQLite {needed} or newer is needed, not {sqlite3.sqlite_version}")
-    if read_only:
+    if read_only or not create:
         if str(path) == IN_MEMORY:
-            raise ValueError("an in-memory database cannot be opened read-only")
+            raise ValueError("an in-memory database cannot be opened as an existing file")
         # SQLite URI syntax; as_uri() produces a correctly escaped absolute file:// URI.
-        uri = f"{Path(path).resolve().as_uri()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, check_same_thread=check_same_thread)
+        # Mode "ro" only reads and "rw" also writes. Neither creates a file.
+        uri = f"{Path(path).resolve().as_uri()}?mode={'ro' if read_only else 'rw'}"
+        conn = sqlite3.connect(
+            uri, uri=True, timeout=wait_seconds, check_same_thread=check_same_thread
+        )
     else:
         if str(path) != IN_MEMORY:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(path, check_same_thread=check_same_thread)
+        conn = sqlite3.connect(path, timeout=wait_seconds, check_same_thread=check_same_thread)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")

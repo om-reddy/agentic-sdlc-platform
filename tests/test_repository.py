@@ -1,7 +1,7 @@
 """Tests for database initialization and the repository layer."""
 
 import sqlite3
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
@@ -141,6 +141,20 @@ class TestUtcText:
     def test_a_time_without_a_zone_is_refused(self) -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
             utc_text(datetime(2026, 12, 2))
+
+    def test_a_zone_that_does_not_know_its_offset_is_refused(self) -> None:
+        class UnknownOffset(tzinfo):
+            def utcoffset(self, when: datetime | None) -> None:
+                return None
+
+            def dst(self, when: datetime | None) -> None:
+                return None
+
+            def tzname(self, when: datetime | None) -> str:
+                return "unknown"
+
+        with pytest.raises(ValueError, match="timezone-aware"):
+            utc_text(datetime(2026, 12, 2, tzinfo=UnknownOffset()))
 
 
 class TestDateFilterWithBothTimeFormats:

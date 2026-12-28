@@ -218,3 +218,48 @@ class TestInitializeSchema:
         with pytest.raises(RuntimeError, match="without an open transaction"):
             initialize_schema(conn, DatabaseKind.DEMO)
         assert conn.in_transaction
+
+
+class TestFingerprint:
+    @staticmethod
+    def of(statement: str, *, ignore_spacing: bool = False) -> str | None:
+        conn = sqlite3.connect(IN_MEMORY)
+        conn.execute(statement)
+        try:
+            return schema._fingerprint(conn, ignore_spacing=ignore_spacing)
+        finally:
+            conn.close()
+
+    @pytest.mark.parametrize(
+        ("rule", "different_rule"),
+        [
+            ("CHECK (a <> 'x y')", "CHECK (a <> 'x  y')"),
+            ("CHECK (a <> 'x y')", "CHECK (a <> 'x\ty')"),
+            ("CHECK (a <> 'x y')", "CHECK (a <> 'x\ny')"),
+            ('CHECK ("a b" <> 1)', 'CHECK ("a  b" <> 1)'),
+        ],
+    )
+    def test_spacing_inside_quotes_is_a_difference(self, rule: str, different_rule: str) -> None:
+        table = 'CREATE TABLE t (a, "a b", "a  b", {})'
+        one, other = table.format(rule), table.format(different_rule)
+        assert self.of(one) != self.of(other)
+        # Version 1 was recognized without this difference, which is why the option exists.
+        assert self.of(one, ignore_spacing=True) == self.of(other, ignore_spacing=True)
+
+    @pytest.mark.parametrize("kind", list(DatabaseKind))
+    def test_a_current_database_is_recognized_after_vacuum(
+        self, tmp_path: Path, kind: DatabaseKind
+    ) -> None:
+        # VACUUM rewrites the whole file, but keeps the text of the schema.
+        path = current(tmp_path / "db.sqlite3", kind)
+        conn = sqlite3.connect(path)
+        conn.execute("VACUUM")
+        conn.close()
+        open_database(path, kind).close()
+
+    def test_version_1_is_still_recognized_by_its_original_fingerprint(
+        self, tmp_path: Path
+    ) -> None:
+        conn = connect(old_demo(tmp_path / "demo.sqlite3"))
+        assert schema._fingerprint(conn, ignore_spacing=True) == schema._OLD_DEMO_FINGERPRINT
+        conn.close()
