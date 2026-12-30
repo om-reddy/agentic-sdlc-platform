@@ -58,11 +58,11 @@ models are shared by every layer.
 | Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema, versioning and safe creation (`schema.py`), database rules (`triggers.py`), `WorkflowRepository` (`repository.py`), which contains the queries of the dashboard and writes demo data, and `RunStore` (`run_store.py`), the only code that changes live runs. See [Run store](#run-store-stage-4). |
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
-| Orchestration (Stage 4) | `agentic_sdlc.orchestration` | Runs a fixed workflow step by step and continues it after a stop or crash. The workflow's definition (`definition.py`), the comparison with a stored run (`progress.py`), one lock per run (`run_lock.py`), the contract for steps (`step.py`) and the engine (`engine.py`). See [Workflow engine](#workflow-engine-stage-4). |
+| Orchestration (Stage 4) | `agentic_sdlc.orchestration` | Runs a fixed workflow step by step and continues it after a stop or crash. The workflow's definition (`definition.py`), the comparison with a stored run (`progress.py`), one lock per run (`run_lock.py`), the contract for steps (`step.py`), the engine (`engine.py`) and the steps that run an agent (`steps/`). See [Workflow engine](#workflow-engine-stage-4). |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`), the only base class, may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. Also the model options (`models.py`), the limits, events and result of a bounded run (`runs.py`), the token ledger (`ledger.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
-| Workspace (Stage 3) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used by the tools and the CLI. See [Workspace](#workspace-stage-3). |
+| Workspace (Stage 3) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used by the tools, the CLI and the workflow steps. See [Workspace](#workspace-stage-3). |
 | Tools (Stage 3) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). The CLI gives `RequirementsAgent` the first two. No agent gets `write_file`. See [Tools](#tools-stage-3). |
 | CLI (Stages 2 and 3) | `agentic_sdlc.cli`, `run_settings`, `run_log` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads all settings (`run_settings.py` for the limits of a run), creates `AnthropicClient` and a workspace, runs `RequirementsAgent` with read-only tools, saves and prints the result, and writes JSON log lines (`run_log.py`). See [CLI](#cli-stage-2). |
 
@@ -76,10 +76,11 @@ services or storage, which tests also enforce. The CLI and its two modules impor
 LLM, tools and workspace packages. The CLI imports the adapter only inside
 its default client factory, never at module level, and never imports the Anthropic SDK
 directly; tests enforce both. The workspace package imports only the standard library and
-Pydantic, and only the tools package and the CLI use it, which tests also enforce. Storage imports
-only the domain. The orchestration imports only storage and the domain, never agents, the LLM package or
-the website. It is the only user of the run store, and nothing uses the orchestration yet. Tests check
-all of this.
+Pydantic, and only the tools package, the CLI and the workflow steps use it, which tests also enforce. Storage imports
+only the domain. The orchestration's engine imports only storage and the domain, never agents, the LLM
+package or the website. Its `steps/` import the agents, tools, workspace and LLM packages, but neither the
+engine nor storage. The orchestration is the only user of the run store, and nothing uses the orchestration
+yet. Tests check all of this.
 
 ## Request and response flow
 
@@ -368,8 +369,8 @@ change therefore needs a new schema version.
 
 ## Workflow engine (Stage 4)
 
-The engine runs a workflow that is fixed in code. No agent step and no command uses it yet: the tests use
-fake steps. The decisions are in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) and
+The engine runs a workflow that is fixed in code. Its first real step runs the
+[requirements agent](#the-requirements-step). No command uses it yet. The decisions are in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) and
 [ADR-0013](adr/0013-workflow-engine-ownership-and-recovery.md).
 
 ```mermaid
@@ -412,10 +413,66 @@ flowchart TD
 **Known limits:**
 
 - A crash inside a step loses that step's work. A paid request can be repeated, but only by `resume`.
-- A process that is killed after an attempt has ended, but before its cleanup, leaves the workspace behind. The
-  30-day cleanup removes it.
+- Ctrl+C in the short time between a step's return and the check of its result loses the result. The attempt is
+  saved as interrupted, and its usage is still charged.
+- A process that is killed after an attempt has ended, but before its cleanup, leaves the workspace behind. No
+  timer removes it. The next `ask` command deletes workspaces older than the retention period, which is 30 days
+  by default. The workspace of an attempt that was still running is deleted earlier, when the run is resumed.
 - The lock needs macOS or Linux and a local disk. The user's own programs could still delete a lock file.
 - After a new workflow version, unfinished older runs can't continue.
+
+### The requirements step
+
+`RequirementsStep` (`orchestration/steps/requirements.py`) connects the engine to `RequirementsAgent`. It is
+tested with the real engine, agent, tools, workspace and database, and a scripted model.
+
+| Phase | What happens | Paid request |
+|---|---|---|
+| Prepare | Checks the idea, sets the token limit to the attempt's allowance, creates an empty [token ledger](#limits). Uses neither the model client nor the disk | Never |
+| Execute | Creates the workspace with the saved ID and runs the agent in it | Yes |
+| Save | The engine checks and saves the result with the ledger's numbers | No |
+| Clean up | Closes and deletes the workspace. It comes after saving, so it can't cost a paid result | No |
+
+**What an attempt is charged**
+
+| What is known when it ends | Charge |
+|---|---|
+| The ledger has no reservation, so no paid request was sent | 0 |
+| Every request reported its usage | The usage in all four categories, even above the allowance or the budget |
+| A request ended without usable usage, for example after a timeout, a rate limit or Ctrl+C | The usage plus the reservation: estimated input, 10% margin and the most output |
+| The process was killed | At least the allowance |
+
+When the budget left is too small, no further paid request is sent.
+
+**Limits of this accounting.** It protects a budget. It is not a bill, and it promises no upper bound:
+
+- The input is an estimate. If a request used more than was reserved and its usage never arrives, the charge is
+  too low. The same is true for a killed process that used more than its allowance. The margin makes this less
+  likely.
+- One request can go over the budget, because its real usage is known only afterwards. That usage is charged in
+  full, and nothing more is sent.
+- A request that the provider rejected is charged too, although it may cost nothing. We found no official
+  statement that such a request is never billed.
+- A request can be paid twice: if it timed out or the process died, the provider may have finished it, and
+  `resume` sends a new one. No request is repeated without a person's `resume`.
+
+**Whose workspace it is.** The step deletes a folder only if this attempt created it, or, after a crash, if the
+folder's owner file names the ID that was saved for the abandoned attempt. The engine asks for that only while it
+holds the run's lock. A folder that already existed is refused and kept.
+
+**Where text is stored.** The idea is in the feature request's `summary`, and the result is in the artifact.
+Nothing else in the live database contains them: titles are fixed text or a label chosen by the user, and
+attempts have only codes. Logs and events contain neither. The website refuses to start with a live database.
+
+**What continues after a change**
+
+| Change | Effect on an existing run |
+|---|---|
+| Prompt, model or limits | It continues. Each attempt saves its own prompt version and allowance, and a completed one its model. Attempts of one run can therefore differ |
+| Fields or schema of `Requirements` | The fingerprint test fails until the workflow gets a new version. Unfinished runs of the old version are refused |
+| Only the code of a validator | The fingerprint can't notice it. If a stored result breaks a new, stricter rule, `resume` refuses the run and changes nothing. A review must decide whether a new version is needed |
+
+There is no migration between versions. A refused run stays readable in the database, and a new run is needed.
 
 ## Domain models and service layer
 
@@ -855,8 +912,8 @@ the SDK.
 
 The `agentic_sdlc.agents` package
 ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)) contains one agent so far,
-`RequirementsAgent`. The `agentic-sdlc ask` command runs it (see [CLI](#cli-stage-2)); no
-orchestrator or database code calls it. The ordinary tests use `FakeLLMClient` only. The Stage 2
+`RequirementsAgent`. The `agentic-sdlc ask` command runs it (see [CLI](#cli-stage-2)); the
+workflow engine runs it as [a step](#the-requirements-step), which no command uses yet. The ordinary tests use `FakeLLMClient` only. The Stage 2
 version, which sent one request and returned plain text, succeeded twice against the real API. The
 current version, with tools and validated output, also succeeded twice, on 2026-12-24 (see
 [Live validation](#live-validation)).
@@ -1052,7 +1109,8 @@ sample project, [`examples/acme-bookstore/`](../examples/acme-bookstore/README.m
 place to save its result. It implements the workspace part of
 [ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md), section 6.
 
-The [CLI](#cli-stage-2) creates and closes the workspace of each run, and the [tools](#tools-stage-3) read
+The [CLI](#cli-stage-2) creates and closes the workspace of each `ask` run, and the
+[requirements step](#the-requirements-step) that of each attempt. The [tools](#tools-stage-3) read
 from it.
 
 ### Lifecycle
@@ -1101,7 +1159,8 @@ with WorkspaceManager(locate_project_root()).create_run() as run:
 - `remove_run` can't know whether somebody still works in the folder. The engine calls it only while it holds
   the run's lock.
 - A process that is killed in the short time between creating the folder and writing the file leaves a folder
-  without proof. It is then removed by age, as described [below](#retention-and-concurrency).
+  without proof. It is then removed by age, as described [below](#retention-and-concurrency). The same is true
+  after a deletion that stopped partway and had already removed the file.
 - This guards against mistakes, not against other programs of the same user. They could write such a file.
 
 ### Modules
@@ -1258,7 +1317,9 @@ characters. It never follows a link, and an unrecognized entry is counted and le
 - **No lock is used.** For one user running short commands, a lock would add states to handle without
   protecting anything valuable. Reconsider this if runs become long, resumable (Stage 4) or shared.
 - **Runs at the same time are independent,** because each has its own random ID and copy.
-- **An abandoned run,** left by a crash, `kill` or power loss, stays until it expires.
+- **An abandoned run,** left by a crash, `kill` or power loss, stays until it expires **and** the next `ask`
+  command runs. There is no background timer. `resume` deletes the folder of an abandoned workflow attempt
+  earlier.
 
 ### Differences from ADR-0009
 
@@ -1921,7 +1982,8 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 - No live agent execution in the dashboard: every run, event, token count and artifact is
   synthetic, and costs use illustrative prices. `RequirementsAgent` runs only from the command
-  line, and saves its results as local files, not in the database (see [CLI](#cli-stage-2)).
+  line, and saves its results as local files, not in the database (see [CLI](#cli-stage-2)). The workflow step
+  that saves them has no command yet.
 - Requirements traceability has only its foundation: validated requirements that no other artifact refers to
   yet (see [Requirements traceability](#requirements-traceability)).
 - The requirements agent has been validated with only two live runs of one idea. The quality of its answers
@@ -1939,7 +2001,7 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 Following the [roadmap](roadmap.md):
 
-1. The requirements agent as the first real step of the workflow engine, and commands to run and resume it.
+1. Commands to run and resume the workflow with the requirements agent.
 2. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
 3. Approval actions in the dashboard, with authentication, and a Requirements Traceability

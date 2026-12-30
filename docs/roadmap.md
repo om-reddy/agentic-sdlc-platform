@@ -12,7 +12,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | ✅ Done | Merged with passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14). Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
-| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Step 4.3 done: run, attempt and artifact models with explicit state changes, and database schema version 2 with separate demo and live files. Step 4.4 done: `RunStore`, the only code that changes live runs, also safe after a crash ([ADR-0012](adr/0012-run-store-connections-and-commit-reconciliation.md)). Step 4.5 done: the workflow engine runs and resumes a workflow step by step, with one process per run ([ADR-0013](adr/0013-workflow-engine-ownership-and-recovery.md)). It is tested with fake steps. No agent step and no command uses it yet |
+| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Step 4.3 done: run, attempt and artifact models with explicit state changes, and database schema version 2 with separate demo and live files. Step 4.4 done: `RunStore`, the only code that changes live runs, also safe after a crash ([ADR-0012](adr/0012-run-store-connections-and-commit-reconciliation.md)). Step 4.5 done: the workflow engine runs and resumes a workflow step by step, with one process per run ([ADR-0013](adr/0013-workflow-engine-ownership-and-recovery.md)). Step 4.6 done: `RequirementsAgent` runs as its first real step, with a token ledger that covers every paid request. It is tested offline, and no command uses it yet |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
 | 7 | Human approval gates and security | ⬜ Not started | |
@@ -275,14 +275,14 @@ completed the stage.
 - [x] After an interrupted or uncertain Start, "no such attempt" means "never saved" only if the database is still the same file. *A `RunStore` now accepts only one file for its whole life.*
 - [x] Before every attempt, the attempt limit and the remaining budget are checked. After a crash, a person decides, and no model request is repeated automatically.
 
-*Step 4.6, agent step with a `TokenLedger` (ADR-0011, section 7):*
-- [ ] The ledger reserves tokens before every paid request. If that fails, the request isn't sent.
-- [ ] A reservation stays open until its usage is known. Settling adds the usage before it releases the reservation.
-- [ ] The step owns the ledger, so it can report after success, an error or Ctrl+C. Usage and open reservations are reported separately. An unknown part is `None`, never 0.
-- [ ] Ledger errors are never ignored, and the run summary is calculated from the ledger.
-- [ ] Preparing the step sends no paid request. A test counts the requests of a fake client. The engine charges nothing for an attempt that was only prepared.
-- [ ] `WorkspaceManager` creates the folder with the ID that the engine has saved, and refuses an existing one. The step's `clean_up` deletes only that folder, and accepts a missing one.
-- [ ] A charge of zero needs the ledger's proof that no paid request was sent, and the ownership from Step 4.5.
+*Step 4.6, agent step with a `TokenLedger` (ADR-0011, section 7) (done):*
+- [x] The ledger reserves tokens before every paid request. If that fails, the request isn't sent.
+- [x] A reservation stays open until its usage is known. Settling adds the usage before it releases the reservation. *Both now happen in one assignment, so an interruption sees neither half.*
+- [x] The step owns the ledger, so it can report after success, an error or Ctrl+C. Usage and open reservations are reported separately. An unknown part is `None`, never 0.
+- [x] Ledger errors are never ignored, and the run summary is calculated from the ledger.
+- [x] Preparing the step sends no paid request. A test counts the requests of a fake client. The engine charges nothing for an attempt that was only prepared.
+- [x] `WorkspaceManager` creates the folder with the ID that the engine has saved, and refuses an existing one. The step's `clean_up` deletes only that folder, and accepts a missing one.
+- [x] A charge of zero needs the ledger's proof that no paid request was sent, and the ownership from Step 4.5.
 
 *Step 4.7, command line:*
 - [ ] The private `data/live/` folder, with protection for the database, journal and lock files, exists before any command can create a live database or run live work.

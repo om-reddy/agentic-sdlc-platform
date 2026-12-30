@@ -1,4 +1,4 @@
-"""Boundary tests: the orchestration knows storage and domain, but no agents (ADR-0011)."""
+"""Boundary tests: only the steps know agents, and only the engine knows storage (ADR-0011)."""
 
 import subprocess
 import sys
@@ -12,6 +12,7 @@ from test_tools_boundaries import imported_modules, package_of, used_names
 PACKAGE = "agentic_sdlc.orchestration"
 FOLDER = Path(agentic_sdlc.orchestration.__file__).parent
 MODULES = sorted(FOLDER.glob("*.py"))
+STEP_MODULES = sorted((FOLDER / "steps").rglob("*.py"))
 SOURCE_DIR = FOLDER.parent
 
 
@@ -24,12 +25,28 @@ def test_modules_import_only_storage_and_domain(path: Path) -> None:
     assert {".".join(name.split(".")[:2]) for name in internal} <= allowed
 
 
-@pytest.mark.parametrize("path", MODULES, ids=lambda path: path.name)
+@pytest.mark.parametrize("path", STEP_MODULES, ids=lambda path: path.name)
+def test_steps_know_neither_the_engine_nor_storage_nor_a_provider(path: Path) -> None:
+    allowed = {f"agentic_sdlc.{name}" for name in ("agents", "domain", "llm", "tools", "workspace")}
+    internal = {name for name in imported_modules(path) if name.startswith("agentic_sdlc")}
+    own = {name for name in internal if name.startswith(PACKAGE)}
+    assert own <= {f"{PACKAGE}.step"}
+    assert {".".join(name.split(".")[:2]) for name in internal - own} <= allowed
+    assert "agentic_sdlc.llm.anthropic_client" not in internal
+
+
+@pytest.mark.parametrize("path", [*MODULES, *STEP_MODULES], ids=lambda path: path.name)
 def test_modules_start_nothing_and_use_no_network_or_sql(path: Path) -> None:
     forbidden = {"subprocess", "socket", "sqlite3", "urllib", "http", "anthropic", "asyncio"}
     assert {name.split(".")[0] for name in imported_modules(path)}.isdisjoint(forbidden)
     names = used_names(path.read_text(encoding="utf-8"))
     assert names.isdisjoint({"eval", "exec", "__import__", "system", "unlink", "rmtree", "remove"})
+
+
+def test_the_engine_does_not_know_the_steps() -> None:
+    assert STEP_MODULES
+    for path in MODULES:
+        assert not any(name.startswith(f"{PACKAGE}.steps") for name in imported_modules(path))
 
 
 def test_nothing_uses_the_orchestration_yet() -> None:
