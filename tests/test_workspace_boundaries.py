@@ -18,7 +18,7 @@ WORKSPACE_MODULES = sorted(WORKSPACE_DIR.glob("*.py"))
 SOURCE_DIR = WORKSPACE_DIR.parent
 PACKAGE = "agentic_sdlc.workspace"
 ALLOWED_THIRD_PARTY = {"pydantic"}
-ALLOWED_USERS = {"tools", "cli.py", "run_log.py", "run_settings.py"}
+ALLOWED_USERS = {"tools", "cli.py", "run_log.py", "run_settings.py", "orchestration"}
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -65,7 +65,7 @@ def test_modules_import_only_the_standard_library_pydantic_and_workspace(path: P
     assert sorted(name for name in imported_modules(path) if not is_allowed(name)) == []
 
 
-def test_only_the_tools_and_the_cli_use_the_workspace() -> None:
+def test_only_the_tools_the_cli_and_the_steps_use_the_workspace() -> None:
     users = {
         path.relative_to(SOURCE_DIR).parts[0]
         for path in SOURCE_DIR.rglob("*.py")

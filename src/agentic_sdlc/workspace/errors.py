@@ -15,6 +15,20 @@ class WorkspaceSetupError(WorkspaceError):
     """A run could not be prepared, or the workspaces folder is not safe to use."""
 
 
+class WorkspaceExistsError(WorkspaceSetupError):
+    """A run with this ID already has a folder, which was left as it is."""
+
+    def __init__(self) -> None:
+        super().__init__("A workspace with this ID already exists.")
+
+
+class WorkspaceRemovalError(WorkspaceError):
+    """A run's folder isn't proven to be its own, or could not be deleted completely."""
+
+    def __init__(self) -> None:
+        super().__init__("The workspace could not be removed.")
+
+
 class WorkspaceClosedError(WorkspaceError):
     """A workspace was used after its run ended. This is a programming error."""
 

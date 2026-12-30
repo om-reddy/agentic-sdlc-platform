@@ -89,6 +89,8 @@ def test_the_package_exports_exactly_these_names() -> None:
         "BoundedAgent",
         "BoundedResult",
         "InvalidIdeaError",
+        "LedgerError",
+        "LedgerState",
         "ModelOptions",
         "ModelRequestEvent",
         "RequestPurpose",
@@ -99,6 +101,7 @@ def test_the_package_exports_exactly_these_names() -> None:
         "RunLimits",
         "RunObserver",
         "RunSummary",
+        "TokenLedger",
         "ToolCallEvent",
         "ToolCallStatus",
     }

@@ -456,7 +456,7 @@ def _token_notes(summary: RunSummary) -> list[str]:
         )
     if summary.unconfirmed_tokens:
         notes.append(
-            f"Unconfirmed: up to {summary.unconfirmed_tokens:,} more estimated tokens, because "
+            f"Unconfirmed: about {summary.unconfirmed_tokens:,} more estimated tokens, because "
             "a request ended without reporting its usage"
         )
     return notes

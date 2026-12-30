@@ -380,7 +380,7 @@ class TestAskInterruptionsAndUnexpectedErrors:
         assert (record["outcome"], record["error_type"]) == ("interrupted", "KeyboardInterrupt")
         assert record["llm_request_attempted"] is True
         assert (
-            record["unconfirmed_tokens"] == 8_010
+            record["unconfirmed_tokens"] == 8_011
         )  # reserved: 10 estimated + 8,000 for the answer
         assert record["duration_ms"] is not None
 

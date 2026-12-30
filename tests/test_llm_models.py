@@ -332,6 +332,11 @@ class TestTokenUsage:
         with pytest.raises(ValidationError, match=field):
             usage(**{field: -1})
 
+    @pytest.mark.parametrize("value", ["5", 5.0, True, None])
+    def test_only_a_real_integer_is_a_count(self, value: object) -> None:
+        with pytest.raises(ValidationError, match="input_tokens"):
+            usage(input_tokens=value)
+
 
 class TestLLMResponse:
     @pytest.mark.parametrize("stop_reason", [StopReason.END_TURN, StopReason.STOP_SEQUENCE])

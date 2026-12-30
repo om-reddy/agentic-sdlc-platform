@@ -1,6 +1,6 @@
 # ADR-0013: Workflow engine: ownership, compatibility and recovery
 
-- **Status:** Accepted
+- **Status:** Accepted, with an [amendment](#amendment-2026-12-30-the-first-real-step)
 - **Date:** 2026-12-30
 - **Builds on:** [ADR-0011](0011-workflow-orchestration-and-run-state.md) and
   [ADR-0012](0012-run-store-connections-and-commit-reconciliation.md). It changes only the statements of
@@ -101,3 +101,38 @@ caller can show it to the user. The error's text and the log never contain it.
 - A new step needs a definition and a step object. The engine doesn't change.
 - Work on one computer only. Several computers would need another kind of lock.
 - The database schema doesn't change.
+
+## Amendment, 2026-12-30: the first real step
+
+Step 4.6 connected `RequirementsAgent` to the engine. The engine, the database schema and
+`requirements-workflow/1` didn't change. These rules were added. The original text above stays as it was.
+
+**Counting tokens** (adds to ADR-0009, section 7 of ADR-0011, and section 5 above)
+
+| Topic | Rule |
+|---|---|
+| Settling | The usage replaces the reservation in one assignment. ADR-0011 has two steps, which could count tokens twice for a moment |
+| Estimated input | A safety margin of 10% is added, for the budget check and for the reservation. The provider says that the difference is small, but not how small. The margin is our own choice |
+| Usage that is missing, malformed or without any input | Unknown, never zero. The reservation stays, and the agent's run ends |
+| Measured usage | Never capped, neither at the reservation nor at the allowance |
+| A rejected request without usage, such as a rate limit | Charged its reservation, although it may not have been billed |
+
+This is a budget of the application, not a bill. The charge can be too low if a request used more than its
+reservation and its usage never arrived. No rule here can rule that out.
+
+**Workspaces** (adds to section 5)
+
+- The step creates the workspace when it executes, not when it prepares, with the ID that Start saved. It
+  deletes it after the engine has saved the result.
+- The workspace records that ID in an owner file. After a crash, `resume` deletes a folder only with this proof.
+  A folder that already existed is refused and never deleted by the attempt.
+
+**Where the idea is.** In the feature request's `summary`. The `title` is a short label. An artifact's title is
+fixed text.
+
+**Compatibility.** The prompt version and the model aren't part of the workflow version, because a completed
+result stays valid when they change. Each attempt saves its own. A change of the output model does need a new
+version, also if only a validator's code changes in a way that could refuse stored results.
+
+**Known gap.** Ctrl+C between a step's return and the check of its result loses the result, and its usage is
+still charged. Closing it means changing the engine, for a moment of microseconds. It is documented instead.

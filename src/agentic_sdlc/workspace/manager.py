@@ -6,6 +6,7 @@ Layout, below the project root::
         <run ID>/
             project/          copy of examples/acme-bookstore, deleted when the run ends
             output/           requirements.json, kept if it was saved
+            .owner            the run ID again, only if the caller chose the ID
 
 Trust assumption: the project root and every folder above it are trusted. They hold this program's
 own source code, so anyone who can change them already controls the program.
@@ -24,17 +25,21 @@ from pydantic import BaseModel, ConfigDict
 
 from agentic_sdlc.workspace.copying import copy_project
 from agentic_sdlc.workspace.descriptors import (
+    IrregularFileError,
     check_platform,
     create_file,
     create_folder,
     exists,
     open_folder,
+    open_regular_file,
     remove_tree,
     status_of,
 )
 from agentic_sdlc.workspace.errors import (
     OutputSaveError,
     WorkspaceClosedError,
+    WorkspaceExistsError,
+    WorkspaceRemovalError,
     WorkspaceSetupError,
 )
 from agentic_sdlc.workspace.files import ProjectFiles
@@ -46,6 +51,7 @@ PROJECT_FOLDER = "project"
 OUTPUT_FOLDER = "output"
 OUTPUT_FILE = "requirements.json"
 _TEMPORARY_FILE = ".requirements.json.tmp"
+_OWNER_FILE = ".owner"
 
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 _SECONDS_PER_DAY = 24 * 60 * 60
@@ -155,33 +161,75 @@ class WorkspaceManager:
         self._clock = clock
 
     @contextmanager
-    def create_run(self) -> Iterator[RunWorkspace]:
+    def create_run(self, run_id: str | None = None) -> Iterator[RunWorkspace]:
         """Create a workspace for one run, and clean it up however the run ends.
 
         The project copy is always deleted. The run's folder is kept only if a result was saved.
         A failed cleanup sets ``cleanup_failed`` and never replaces the run's own error.
 
+        Args:
+            run_id: 32 hexadecimal digits that were never used before. ``remove_run`` can then
+                delete the folder even after this process has died. By default, a random ID.
+
         Raises:
+            ValueError: the ID isn't valid.
+            WorkspaceExistsError: the folder already exists. It is left as it is.
             WorkspaceSetupError: the workspace couldn't be prepared.
         """
+        chosen = run_id is not None
+        run_id = secrets.token_hex(16) if run_id is None else _valid(run_id)
         with _setup_errors():
             workspaces_fd = self._open_workspaces(create=True)
         try:
-            run_id = secrets.token_hex(16)
             with _setup_errors():
-                create_folder(run_id, workspaces_fd)
+                try:
+                    create_folder(run_id, workspaces_fd)
+                except FileExistsError:
+                    raise WorkspaceExistsError from None
             run: RunWorkspace | None = None
+            created: os.stat_result | None = None
             try:
                 with _setup_errors():
+                    created = status_of(run_id, workspaces_fd)
+                    if chosen:
+                        _write_owner(run_id, workspaces_fd)
                     run = self._prepare(run_id, workspaces_fd)
                 yield run
             finally:
                 if run is not None:
                     run.cleanup_failed = True  # until proven otherwise, even if interrupted
                     run._close()
-                removed = _remove_leftovers(run_id, workspaces_fd)
+                removed = _remove_leftovers(run_id, workspaces_fd, created)
                 if run is not None:
                     run.cleanup_failed = not removed
+        finally:
+            os.close(workspaces_fd)
+
+    def remove_run(self, run_id: str) -> None:
+        """Delete what a run with a chosen ID left behind, for example after a crash.
+
+        The caller must know that nobody works in the folder any more. It is deleted only if it
+        proves that ``create_run`` made it for this ID. A missing folder is fine. As always, a
+        saved result is kept.
+
+        Raises:
+            ValueError: the ID isn't valid.
+            WorkspaceRemovalError: the folder isn't this run's, or couldn't be deleted completely.
+            WorkspaceSetupError: the workspaces folder isn't safe to use.
+        """
+        _valid(run_id)
+        with _setup_errors():
+            try:
+                workspaces_fd = self._open_workspaces(create=False)
+            except FileNotFoundError:
+                return
+        try:
+            if exists(run_id, workspaces_fd):
+                folder = _owned_folder(run_id, workspaces_fd)
+                if not _remove_leftovers(run_id, workspaces_fd, folder):
+                    raise WorkspaceRemovalError
+        except (OSError, IrregularFileError):
+            raise WorkspaceRemovalError from None
         finally:
             os.close(workspaces_fd)
 
@@ -309,6 +357,42 @@ def _is_at(path: Path, file: os.stat_result) -> bool:
         return False
 
 
+def _valid(run_id: str) -> str:
+    """The ID becomes a folder name, so nothing but the exact format is accepted."""
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError("a run ID must have 32 lowercase hexadecimal digits")
+    return run_id
+
+
+def _write_owner(run_id: str, workspaces_fd: int) -> None:
+    """Record in a new folder which run it was made for."""
+    run_fd = open_folder(run_id, workspaces_fd)
+    try:
+        with os.fdopen(create_file(_OWNER_FILE, run_fd), "wb") as file:
+            file.write(run_id.encode("ascii"))
+    finally:
+        os.close(run_fd)
+
+
+def _owned_folder(run_id: str, workspaces_fd: int) -> os.stat_result:
+    """The run's folder, if ``create_run`` made it for this ID.
+
+    Raises:
+        WorkspaceRemovalError: it belongs to somebody else, or names another run or none.
+        OSError, IrregularFileError: it isn't a folder, or has no ordinary owner file.
+    """
+    run_fd = open_folder(run_id, workspaces_fd)
+    try:
+        folder = os.fstat(run_fd)
+        with os.fdopen(open_regular_file(_OWNER_FILE, run_fd), "rb") as file:
+            owner = file.read(len(run_id) + 1)
+    finally:
+        os.close(run_fd)
+    if folder.st_uid != os.geteuid() or owner != run_id.encode("ascii"):
+        raise WorkspaceRemovalError
+    return folder
+
+
 def _is_run_folder(name: str, workspaces_fd: int) -> bool:
     if not _RUN_ID.fullmatch(name):
         return False
@@ -316,17 +400,24 @@ def _is_run_folder(name: str, workspaces_fd: int) -> bool:
     return stat.S_ISDIR(status.st_mode) and status.st_uid == os.geteuid()
 
 
-def _remove_leftovers(run_id: str, workspaces_fd: int) -> bool:
+def _remove_leftovers(
+    run_id: str, workspaces_fd: int, created: os.stat_result | None = None
+) -> bool:
     """Delete the project copy, or the whole run if nothing was saved. False if that failed.
 
     The saved file itself is the evidence, not a flag in memory, so an interruption right after
     the rename can't lose a saved result. If the check fails, the result is kept.
+
+    ``created`` describes the folder that the caller made. If another one has taken its place, it
+    is left alone.
     """
     try:
         if not exists(run_id, workspaces_fd):  # for example, removed by another run's cleanup
             return True
         run_fd = open_folder(run_id, workspaces_fd)
         try:
+            if created is not None and not os.path.samestat(os.fstat(run_fd), created):
+                return False
             saved = _has_output(run_fd)
             if saved and exists(PROJECT_FOLDER, run_fd):
                 remove_tree(PROJECT_FOLDER, run_fd)

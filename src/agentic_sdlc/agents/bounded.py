@@ -16,6 +16,7 @@ from typing import Any, final
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from agentic_sdlc.agents.errors import AgentLimitError, AgentOutputError, RunLimit
+from agentic_sdlc.agents.ledger import TokenLedger, with_input_margin
 from agentic_sdlc.agents.models import ModelOptions, PromptVersion
 from agentic_sdlc.agents.runs import (
     MAX_BLOCKED_PATHS,
@@ -43,7 +44,6 @@ from agentic_sdlc.llm.models import (
     OutputSchema,
     StopReason,
     SystemText,
-    TokenUsage,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -173,24 +173,35 @@ class BoundedAgent[OutputT: BaseModel](ABC):
         """
 
     @final
-    def run(self, task: str) -> BoundedResult[OutputT]:
+    def run(self, task: str, ledger: TokenLedger | None = None) -> BoundedResult[OutputT]:
         """Run the agent until it gives a valid answer or a limit or error ends the run.
 
+        Args:
+            task: the input, validated by ``build_user_message``.
+            ledger: counts the run's tokens. A caller that passes its own can read it however the
+                run ends. It must be new, because its numbers belong to one run.
+
         Raises:
+            ValueError: the ledger was used before; nothing is sent.
+            LedgerError: the tokens couldn't be counted. Never ignored, and nothing more is sent.
             AgentInputError: from ``build_user_message``; no request is sent.
             AgentLimitError: a limit was reached.
             AgentOutputError: the answer was still invalid after its one correction.
             LLMError: a completion or token-count request failed; passed through unchanged.
             ToolExecutionError: a tool failed unexpectedly.
         """
-        return _Run(self).execute(task)
+        ledger = TokenLedger() if ledger is None else ledger
+        if not ledger.is_unused:
+            raise ValueError("a run needs a new ledger")
+        return _Run(self, ledger).execute(task)
 
 
 class _Run[OutputT: BaseModel]:
     """The changing state of one run, and the loop that uses it."""
 
-    def __init__(self, agent: BoundedAgent[OutputT]) -> None:
+    def __init__(self, agent: BoundedAgent[OutputT], ledger: TokenLedger) -> None:
         self._agent = agent
+        self._ledger = ledger  # the only place where tokens are counted
         self._limits = agent._limits
         self._started = agent._clock()
         self._messages: tuple[ConversationItem, ...] = ()  # only ever added to
@@ -201,8 +212,6 @@ class _Run[OutputT: BaseModel]:
         self._blocked = 0
         self._corrections = 0
         self._result_bytes = 0
-        self._usage = TokenUsage(input_tokens=0, output_tokens=0)
-        self._unconfirmed_tokens = 0
         self._observer_failures = 0
 
     def execute(self, task: str) -> BoundedResult[OutputT]:
@@ -268,19 +277,20 @@ class _Run[OutputT: BaseModel]:
         self._check_budget()
         estimate = client.count_input_tokens(self._build_request(purpose, most))
         self._time_left()
-        max_tokens = min(most, self._check_budget(estimate))
+        planned_input = with_input_margin(estimate)
+        max_tokens = min(most, self._check_budget(planned_input))
         request = self._build_request(purpose, max_tokens)
 
-        self._requests = number
-        self._corrections += purpose is RequestPurpose.CORRECTION  # True counts as 1
         # Reserved until the provider reports the actual usage. If it never does, because the
         # request failed or was interrupted, the summary shows this amount as unconfirmed.
-        self._unconfirmed_tokens = estimate + max_tokens
+        self._ledger.reserve(planned_input + max_tokens)
+        self._requests = number
+        self._corrections += purpose is RequestPurpose.CORRECTION  # True counts as 1
         started = self._agent._clock()
         try:
             response = client.complete(request)
         except LLMError as error:
-            self._record_usage(error.usage)
+            measured = self._ledger.settle(error.usage)  # before anything else can fail
             self._notify(
                 ModelRequestEvent(
                     sequence=number,
@@ -288,13 +298,13 @@ class _Run[OutputT: BaseModel]:
                     estimated_input_tokens=estimate,
                     max_tokens=max_tokens,
                     duration_ms=self._milliseconds_since(started),
-                    usage=error.usage,
+                    usage=error.usage if measured else None,
                     request_id=error.request_id,
                     error_type=type(error).__name__,
                 )
             )
             raise
-        self._record_usage(response.usage)
+        measured = self._ledger.settle(response.usage)
         self._notify(
             ModelRequestEvent(
                 sequence=number,
@@ -304,10 +314,14 @@ class _Run[OutputT: BaseModel]:
                 duration_ms=self._milliseconds_since(started),
                 model=response.model,
                 stop_reason=response.stop_reason,
-                usage=response.usage,
+                usage=response.usage if measured else None,
                 request_id=response.request_id,
             )
         )
+        if not measured:  # another request could go over the budget unnoticed
+            raise LLMResponseError(
+                "The model service returned invalid token usage.", request_id=response.request_id
+            )
         self._time_left()
         return response
 
@@ -326,20 +340,6 @@ class _Run[OutputT: BaseModel]:
             allow_retries=False,  # a hidden retry could use tokens and time unseen
         )
 
-    def _record_usage(self, usage: TokenUsage | None) -> None:
-        if usage is None:
-            return
-        self._unconfirmed_tokens = 0
-        total = self._usage
-        self._usage = TokenUsage(
-            input_tokens=total.input_tokens + usage.input_tokens,
-            output_tokens=total.output_tokens + usage.output_tokens,
-            cache_read_input_tokens=total.cache_read_input_tokens + usage.cache_read_input_tokens,
-            cache_creation_input_tokens=(
-                total.cache_creation_input_tokens + usage.cache_creation_input_tokens
-            ),
-        )
-
     # --- Limits -----------------------------------------------------------------------------
 
     def _time_left(self) -> float:
@@ -349,10 +349,10 @@ class _Run[OutputT: BaseModel]:
             raise AgentLimitError(RunLimit.TIME)
         return left
 
-    def _check_budget(self, estimated_input: int = 0) -> int:
+    def _check_budget(self, planned_input: int = 0) -> int:
         """Tokens available for an answer. Ends the run if they are too few for any request."""
-        used = self._usage.total_tokens
-        available = self._limits.max_estimated_tokens - used - estimated_input
+        committed = self._ledger.state.committed_tokens
+        available = self._limits.max_estimated_tokens - committed - planned_input
         if available < self._limits.min_output_tokens:
             raise AgentLimitError(RunLimit.TOKENS)
         return available
@@ -426,17 +426,18 @@ class _Run[OutputT: BaseModel]:
             self._observer_failures += 1
 
     def _summary(self, error: BaseException | None) -> RunSummary:
+        tokens = self._ledger.state
         return RunSummary(
             model_requests=self._requests,
             tool_calls_executed=self._executed,
             tool_calls_not_executed=self._not_executed,
             blocked_paths=self._blocked,
             corrections=self._corrections,
-            usage=self._usage,
+            usage=tokens.usage,
             budget_overrun_tokens=max(
-                0, self._usage.total_tokens - self._limits.max_estimated_tokens
+                0, tokens.usage.total_tokens - self._limits.max_estimated_tokens
             ),
-            unconfirmed_tokens=self._unconfirmed_tokens,
+            unconfirmed_tokens=tokens.open_reserved_tokens,
             duration_ms=self._milliseconds_since(self._started),
             observer_failures=self._observer_failures,
             error_type=None if error is None else type(error).__name__,

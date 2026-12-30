@@ -474,14 +474,19 @@ def _check_supported(schema: Any) -> None:
         _check_supported(part)
 
 
+def _none_is_zero(count: int | None) -> int:
+    """The API leaves out cache counts without a cache. Any other value is validated as it is."""
+    return 0 if count is None else count
+
+
 def _to_response(message: Message, *, tools_allowed: bool) -> LLMResponse:
     request_id = message._request_id
     try:
         usage = TokenUsage(
             input_tokens=message.usage.input_tokens,
             output_tokens=message.usage.output_tokens,
-            cache_read_input_tokens=message.usage.cache_read_input_tokens or 0,
-            cache_creation_input_tokens=message.usage.cache_creation_input_tokens or 0,
+            cache_read_input_tokens=_none_is_zero(message.usage.cache_read_input_tokens),
+            cache_creation_input_tokens=_none_is_zero(message.usage.cache_creation_input_tokens),
         )
     except (AttributeError, ValidationError):  # AttributeError: there is no usage at all
         raise LLMResponseError(
