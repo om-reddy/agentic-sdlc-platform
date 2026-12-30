@@ -1434,6 +1434,30 @@ class TestErrors:
         with pytest.raises(LLMResponseError, match="invalid token usage"):
             make_client(Recorder(httpx2.Response(200, json=body))).complete(ask())
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("input_tokens", "5"),
+            ("input_tokens", ""),
+            ("input_tokens", True),
+            ("input_tokens", 5.5),
+            ("input_tokens", -1),
+            ("input_tokens", []),
+            ("input_tokens", None),
+            # The SDK itself turns "5" and True into numbers here, because this field is optional.
+            ("cache_read_input_tokens", ""),
+            ("cache_read_input_tokens", 5.5),
+            ("cache_read_input_tokens", -1),
+            ("cache_read_input_tokens", []),
+        ],
+        ids=repr,
+    )
+    def test_malformed_usage_is_never_read_as_a_number(self, field: str, value: Any) -> None:
+        usage = {"input_tokens": 5, "output_tokens": 3, field: value}
+        with pytest.raises(LLMResponseError, match="invalid token usage") as caught:
+            make_client(Recorder(ok(usage=usage))).complete(ask())
+        assert caught.value.usage is None  # unknown, so the caller keeps its reservation
+
     def test_an_unknown_block_does_not_break_a_plain_text_answer(self) -> None:
         content = [{"type": "future_block", "text": "hidden"}, {"type": "text", "text": "Hi."}]
         assert make_client(Recorder(ok(content=content))).complete(ask()).text == "Hi."

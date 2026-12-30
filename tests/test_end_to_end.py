@@ -302,8 +302,8 @@ class TestFailures:
         assert result.code == ExitCode.LLM_ERROR
         assert "Request ID: req_late" in result.messages
         assert "Tokens: input 812" in result.messages
-        assert "Unconfirmed: up to 8,010 more estimated tokens" in result.messages
-        assert result.record["unconfirmed_tokens"] == 8_010
+        assert "Unconfirmed: about 8,011 more estimated tokens" in result.messages
+        assert result.record["unconfirmed_tokens"] == 8_011
         assert_nothing_kept(root, result)
 
     def test_a_failed_token_count_is_not_blamed_on_the_previous_request(self, ask: Run) -> None:
@@ -441,7 +441,7 @@ class TestInterruption:
         assert result.code == ExitCode.INTERRUPTED == 130
         assert result.messages.startswith("Cancelled.\n")
         assert "Tokens: input 812" in result.messages
-        assert result.record["unconfirmed_tokens"] == 8_010
+        assert result.record["unconfirmed_tokens"] == 8_011
         assert result.record["outcome"] == "interrupted"
         assert_nothing_kept(root, result)
 

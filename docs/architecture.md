@@ -61,7 +61,7 @@ models are shared by every layer.
 | Orchestration (Stage 4) | `agentic_sdlc.orchestration` | Runs a fixed workflow step by step and continues it after a stop or crash. The workflow's definition (`definition.py`), the comparison with a stored run (`progress.py`), one lock per run (`run_lock.py`), the contract for steps (`step.py`) and the engine (`engine.py`). See [Workflow engine](#workflow-engine-stage-4). |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
-| Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`), the only base class, may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. Also the model options (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
+| Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`), the only base class, may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. Also the model options (`models.py`), the limits, events and result of a bounded run (`runs.py`), the token ledger (`ledger.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
 | Workspace (Stage 3) | `agentic_sdlc.workspace` | Disposable, private copies of the sample project, a read-only file view, saving of the result and cleanup of old runs ([ADR-0009](adr/0009-tool-use-loop-and-workspace-sandbox.md)). Used by the tools and the CLI. See [Workspace](#workspace-stage-3). |
 | Tools (Stage 3) | `agentic_sdlc.tools` | Tool definitions, the immutable `ToolSet` that authorizes, checks and runs calls (`base.py`), and the file tools `list_files`, `read_file` and `write_file` (`files.py`). The CLI gives `RequirementsAgent` the first two. No agent gets `write_file`. See [Tools](#tools-stage-3). |
 | CLI (Stages 2 and 3) | `agentic_sdlc.cli`, `run_settings`, `run_log` | The `agentic-sdlc` command (`cli.py`, standard library `argparse`) with `ask` and `check`. The composition root: it loads all settings (`run_settings.py` for the limits of a run), creates `AnthropicClient` and a workspace, runs `RequirementsAgent` with read-only tools, saves and prints the result, and writes JSON log lines (`run_log.py`). See [CLI](#cli-stage-2). |
@@ -1383,7 +1383,7 @@ Each agent supplies six members. A class that is missing one can't be instantiat
 - **Checked at construction.** The role, prompt and version are read and validated once, so a faulty agent
   fails before any request. Every run uses those checked values.
 - **The client isn't owned.** The caller creates it and closes it.
-- **`run(task)` is `@final`.** An agent can't replace the loop or its limits; mypy rejects an override.
+- **`run(task, ledger=None)` is `@final`.** An agent can't replace the loop or its limits; mypy rejects an override.
 - **Generics.** `BoundedAgent[Requirements]` means that `run()` returns a `BoundedResult` whose `output`
   is a `Requirements`. mypy checks this.
 - **Reuse.** An agent holds only what never changes. Each run has its own private object for messages,
@@ -1422,20 +1422,39 @@ blocked paths and one correction are fixed.
 doesn't fit is replaced by a fixed error. If even that doesn't fit, the run ends and the incomplete batch is
 never sent. The limit is therefore never exceeded.
 
-**Resource reservation.** Before each request, the loop counts the input and reserves that estimate plus
-`max_tokens`. `max_tokens` is reduced if the budget requires it. The response's actual usage then replaces
-the reservation.
+**Resource reservation.** Before each request, the loop counts the input and adds a safety margin of 10%. It
+reserves that plus `max_tokens`, which is reduced if the budget requires it. The response's actual usage then
+replaces the reservation.
 
 - **Two kinds of request.** Token counting is free, so it uses time but not the token budget or the request
   limit. If it fails, the run ends, because guessing would defeat the budget.
 - **What is counted.** Input, output, cache-read and cache-creation tokens. Anthropic reports them
   separately, so adding them counts nothing twice. Thinking is already part of the output.
-- **It isn't a billing ceiling.** The input is an estimate, so actual usage can exceed the budget. The run
+- **It isn't a billing ceiling.** The input is an estimate, so actual usage can exceed the budget. The provider
+  says only that the difference is small, so the margin makes this less likely but doesn't rule it out. The run
   then runs no more tools and sends nothing more. A valid answer that has already arrived is still accepted.
   `budget_overrun_tokens` in the run summary shows any excess.
   Cache reads count like other tokens although they cost less.
 - **Unconfirmed usage.** If a request fails without reporting usage, or is interrupted, its reservation is
-  reported as `unconfirmed_tokens`. The provider may have billed any part of it, or nothing.
+  reported as `unconfirmed_tokens`. The provider may have billed any part of it, or nothing. In rare cases it
+  can also have billed more, because the reservation is itself an estimate.
+
+**The token ledger.** All of these numbers are in one `TokenLedger` (`agents/ledger.py`). The caller can create
+it and pass it to `run`, and can then read it however the run ends. The budget checks and the run summary use
+the same ledger, so they can't disagree.
+
+| Situation | Ledger |
+|---|---|
+| Before a paid request | Reserves the tokens. If that fails, nothing is sent |
+| The usage is reported, also with an error | Replaces the reservation, however high the usage is |
+| The usage is missing, malformed, or without any input | Keeps the reservation. After an answer, the run ends with an `LLMResponseError`, because more requests could go over the budget unnoticed |
+| Ctrl+C at any moment | Shows the state before or after a change, never a mixture. Each change is a single assignment |
+
+- Only a ledger without any reservation proves that nothing was sent.
+- The usage is settled before the observer is told, so a failing log can't lose it.
+- An error in the ledger itself ends the run. It is never ignored, unlike an observer's error.
+- **A budget, not a bill.** The ledger enforces this application's limits. Only the provider's own records say
+  what was billed.
 
 **Cooperative deadlines.** The loop checks the time before and after each provider operation and tool call,
 and again before it accepts an answer. A running operation is never interrupted, so a run can end late by the
@@ -1508,6 +1527,8 @@ Approved in review. ADR-0009 itself is unchanged.
 | Time | Checked before each operation | Also after each, and before accepting an answer |
 | Final answer | Checked by Pydantic | Strict JSON is checked first |
 | Retries | Off for bounded runs | Each request forbids them, so it doesn't depend on the caller's settings |
+| Input estimate | Used as it is | A safety margin of 10% is added (Step 4.6) |
+| Usage of an answer | Assumed to be there | An answer without usable usage ends the run (Step 4.6) |
 | Run summary | A fixed list of fields | Adds `budget_overrun_tokens` and `observer_failures` |
 
 ### Known limits

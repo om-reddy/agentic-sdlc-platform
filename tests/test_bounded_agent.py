@@ -497,10 +497,11 @@ class TestTokenBudget:
             limits={"max_estimated_tokens": 10_000},
         )
         world.run()
-        # 10,000 - 1,200 leaves more than the configured 8,000. Then 10,000 - 3,500 - 2,500.
-        assert [request.max_tokens for request in world.requests] == [8_000, 4_000]
+        # 10,000 - 1,320 leaves more than the configured 8,000. Then 10,000 - 3,500 - 2,750.
+        # The estimates of 1,200 and 2,500 have the safety margin of 10%.
+        assert [request.max_tokens for request in world.requests] == [8_000, 3_750]
 
-    @pytest.mark.parametrize(("estimate", "sent"), [(8_000, True), (8_001, False)])
+    @pytest.mark.parametrize(("estimate", "sent"), [(7_272, True), (7_273, False)])
     def test_the_minimum_for_an_answer_is_exact(self, estimate: int, sent: bool) -> None:
         world = World([answer(GOOD)], counts=[estimate], limits={"max_estimated_tokens": 10_000})
         if sent:
@@ -542,7 +543,7 @@ class TestTokenBudget:
         assert (len(world.client.count_requests), len(world.requests), world.ran) == (1, 1, [])
 
     def test_too_little_budget_for_a_correction_is_a_limit_not_an_output_error(self) -> None:
-        world = World([answer(BAD)], counts=[100, 7_971], limits={"max_estimated_tokens": 10_000})
+        world = World([answer(BAD)], counts=[100, 7_246], limits={"max_estimated_tokens": 10_000})
         world.fails_with(RunLimit.TOKENS)
         assert world.summary.corrections == 0  # it was needed, but not sent
 
@@ -550,7 +551,7 @@ class TestTokenBudget:
         world = World([LLMTimeoutError("Timed out.")], counts=[700])
         with pytest.raises(LLMTimeoutError):
             world.run()
-        assert world.summary.unconfirmed_tokens == 700 + 8_000
+        assert world.summary.unconfirmed_tokens == 770 + 8_000
         assert world.summary.usage.total_tokens == 0
         assert world.request_events[0].error_type == "LLMTimeoutError"
 
@@ -836,7 +837,7 @@ class TestObserver:
         with pytest.raises(KeyboardInterrupt):
             world.run()
         assert world.summary.model_requests == 1
-        assert world.summary.unconfirmed_tokens == 500 + 8_000
+        assert world.summary.unconfirmed_tokens == 550 + 8_000
 
     def test_invalid_input_sends_nothing_and_is_reported(self) -> None:
         world = World([answer(GOOD)])

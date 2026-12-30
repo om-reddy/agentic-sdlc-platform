@@ -136,7 +136,7 @@ ModelId = Annotated[
 SystemText = Annotated[str, Field(max_length=MAX_SYSTEM_CHARS), AfterValidator(_not_blank)]
 MessageText = Annotated[str, Field(max_length=MAX_MESSAGE_CHARS), AfterValidator(_not_blank)]
 ResponseText = Annotated[str, AfterValidator(_not_blank)]
-TokenCount = Annotated[int, Field(ge=0)]
+TokenCount = Annotated[int, Field(strict=True, ge=0)]  # strict: "5" or True isn't a count
 # Field's limits are checked first, so oversized text is never parsed.
 SchemaText = Annotated[
     str,

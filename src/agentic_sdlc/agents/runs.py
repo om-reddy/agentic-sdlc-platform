@@ -79,7 +79,7 @@ class ModelRequestEvent(_RunModel):
     duration_ms: int
     model: str | None = None
     stop_reason: StopReason | None = None
-    usage: TokenUsage | None = None  # None: the provider reported none
+    usage: TokenUsage | None = None  # None: the provider reported none that can be right
     request_id: str | None = None
     error_type: str | None = None
 
@@ -105,7 +105,7 @@ class RunSummary(_RunModel):
     corrections: int  # sent, whatever the result
     usage: TokenUsage  # reported by the provider, over all requests
     budget_overrun_tokens: int  # usage above max_estimated_tokens; 0: within the budget
-    unconfirmed_tokens: int  # reserved for a request that ended without reporting its usage
+    unconfirmed_tokens: int  # reserved, with a margin, for a request whose usage isn't known
     duration_ms: int
     observer_failures: int  # events that the observer failed to handle
     error_type: str | None = None  # None: success
