@@ -2,7 +2,8 @@
 
 Each significant architectural decision is recorded as a short ADR: the context, the
 decision, the alternatives considered and the consequences. ADRs are not edited after they
-are accepted; a later decision that changes one supersedes it with a new record.
+are accepted; a later decision that changes one supersedes it with a new record. A small
+correction can instead be added at the end as a dated amendment. The original text stays as it was.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -17,7 +18,7 @@ are accepted; a later decision that changes one supersedes it with a new record.
 | [0009](0009-tool-use-loop-and-workspace-sandbox.md) | Tool-use loop, structured output and workspace sandbox | Accepted |
 | [0010](0010-paid-instance-and-custom-domain.md) | Paid Render instance and a custom domain for the public demo | Accepted |
 | [0011](0011-workflow-orchestration-and-run-state.md) | Sequential workflow orchestration with persistent run state and a run-wide token budget | Accepted; partly superseded by [0012](0012-run-store-connections-and-commit-reconciliation.md) |
-| [0012](0012-run-store-connections-and-commit-reconciliation.md) | Run store connections, commit reconciliation and conservative charges | Accepted |
+| [0012](0012-run-store-connections-and-commit-reconciliation.md) | Run store connections, commit reconciliation and conservative charges | Accepted; amended 2026-12-29 |
 
 Decisions planned in [the roadmap](../roadmap.md), such as the observability design, will
 receive the next free numbers when they are made.

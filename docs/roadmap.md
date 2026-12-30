@@ -12,7 +12,7 @@ All examples use a fictional sample project, **Acme Bookstore**, and a running f
 | 1B | Demo dashboard (accelerated sequence) | ✅ Done | Milestones A–H done; public demo live on Render since 2026-12-17 |
 | 2 | First working agent | ✅ Done | Merged with passing CI in [pull request 14](https://github.com/om-reddy/agentic-sdlc-platform/pull/14). Design recorded in ADR-0008 (Accepted); Anthropic SDK dependency, provider-neutral LLM core, LLM settings, Anthropic adapter, reusable base agent, requirements agent and CLI `ask`/`check` commands added and tested offline; one manual live `ask` succeeded; opt-in live integration test implemented and passed once; CI (item 6) delivered early in Stage 1B, Milestone G |
 | 3 | Tools and structured outputs | ✅ Done | Completed on 2026-12-24: validated live, passed CI on Linux and merged. Design recorded in ADR-0009 (Accepted); Steps 1 to 6 done: structured requirements, tool-use contract, workspace, read-only tools, bounded loop, and `RequirementsAgent` and `ask` using all of them; tested offline |
-| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Step 4.3 done: run, attempt and artifact models with explicit state changes, and database schema version 2 with separate demo and live files. Orchestration is not implemented yet |
+| 4 | Workflow orchestration and state | 🟨 In progress | Design recorded in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) (Accepted). Step 4.2 done: `BoundedAgent` is the only agent base class. Step 4.3 done: run, attempt and artifact models with explicit state changes, and database schema version 2 with separate demo and live files. Step 4.4 done: `RunStore`, the only code that changes live runs, also safe after a crash ([ADR-0012](adr/0012-run-store-connections-and-commit-reconciliation.md)). No application code uses it yet. Orchestration is not implemented yet |
 | 5 | Specialized SDLC agents | ⬜ Not started | |
 | 6 | Code review and QA automation | ⬜ Not started | |
 | 7 | Human approval gates and security | ⬜ Not started | |
@@ -256,24 +256,31 @@ completed the stage.
 
 **Carried forward from Step 4.3.** The database can't enforce these rules, so the next steps must, each with tests:
 
-*Step 4.4, run store:*
-- [ ] Budget decisions use only the attempts' allowances and charges. The run's token totals are a summary derived from them.
-- [ ] Attempt numbers have no gaps, and a completed step is repeated only as `rework`.
-- [ ] Timestamps are written in UTC with a fixed number of decimals, so that text order is time order.
-- [ ] Every change is one explicit transaction. Every error, also at commit, rolls back, and connections are always closed.
-- [ ] An artifact's hash is calculated from the exact text that is stored, or checked against it, before the insert.
-- [ ] Charges follow ADR-0011: open reservations are added to the measured usage, and an interrupted attempt without totals is charged its allowance, or its recorded usage if that is higher.
-- [ ] Each connection's integrity settings and live marker are confirmed before writing. Every change names the state it expects, and a second writer is refused or waits without losing an update.
+*Step 4.4, run store (done):*
+- [x] Budget decisions use only the attempts' allowances and charges. The run's token totals are a summary derived from them.
+- [x] Attempt numbers have no gaps, and a completed step is repeated only as `rework`. *The run store refuses to repeat a completed step at all. Rework, with a second version of an artifact, comes with the first stage that needs it.*
+- [x] Timestamps are written in UTC with a fixed number of decimals, so that text order is time order.
+- [x] Every change is one explicit transaction. Every error, also at commit, rolls back, and connections are always closed.
+- [x] An artifact's hash is calculated from the exact text that is stored, or checked against it, before the insert.
+- [x] Charges follow ADR-0011: open reservations are added to the measured usage, and an interrupted attempt without totals is charged its allowance, or its recorded usage if that is higher.
+- [x] Each connection's integrity settings and live marker are confirmed before writing. Every change names the state it expects, and a second writer is refused or waits without losing an update.
 
 *Step 4.5, engine:*
 - [ ] A run succeeds only when every step of its workflow has completed. That the database allows the change is never taken as proof. The engine calculates `last_step` from the workflow definition and the stored attempts, never from a step's own claim. The run store can't check it.
 - [ ] Steps run only in the order of the workflow definition. A step starts only when every step before it has succeeded. The run store accepts any step that hasn't succeeded yet.
-- [ ] Each step's artifact type is fixed in the workflow definition and checked before Complete. The run store accepts any type for any step.
+- [ ] Each step's agent role and artifact type are fixed in the workflow definition. The type is checked before Complete. The run store accepts any type for any step.
 - [ ] An artifact's hash is checked every time before it is used, including every parent before a step gets it. Damage ends an unfinished run through `mark_run_damaged`, after a running attempt has been stopped.
 - [ ] `derived_from` names exactly the artifacts that the step was given. The run store checks only that they belong to the same run.
 - [ ] The run's process lock is held from before Start until the attempt has ended, and every Start gets a new random attempt ID. The run store returns an attempt only after its own confirmed commit, but it doesn't know who owns one. Only the lock and the new ID prove that. Without that proof, no attempt is stopped with a charge of zero.
 - [ ] After an interrupted or uncertain Start, "no such attempt" means "never saved" only if the database is still the same file. The run store compares files only within one call.
 - [ ] Before every attempt, the attempt limit and the remaining budget are checked. After a crash, a person decides, and no model request is repeated automatically.
+
+*Step 4.6, agent step with a `TokenLedger` (ADR-0011, section 7):*
+- [ ] The ledger reserves tokens before every paid request. If that fails, the request isn't sent.
+- [ ] A reservation stays open until its usage is known. Settling adds the usage before it releases the reservation.
+- [ ] The step owns the ledger, so it can report after success, an error or Ctrl+C. Usage and open reservations are reported separately. An unknown part is `None`, never 0.
+- [ ] Ledger errors are never ignored, and the run summary is calculated from the ledger.
+- [ ] A charge of zero needs the ledger's proof that no paid request was sent, and the ownership from Step 4.5.
 
 *Step 4.7, command line:*
 - [ ] The private `data/live/` folder, with protection for the database, journal and lock files, exists before any command can create a live database or run live work.

@@ -1,7 +1,7 @@
 # ADR-0012: Run store connections, commit reconciliation and conservative charges
 
-- **Status:** Accepted
-- **Date:** 2026-12-27
+- **Status:** Accepted, with an [amendment](#amendment-2026-12-29-start-returns-an-attempt-only-after-its-own-commit)
+- **Date:** 2026-12-27, amended 2026-12-29
 - **Partly supersedes:** [ADR-0011](0011-workflow-orchestration-and-run-state.md), only the statements
   listed below. Everything else in it stays in force.
 
@@ -83,3 +83,36 @@ saves the attempt's end.
 - A process that dies just after Start costs the run the whole allowance, even if it sent nothing.
 - A conservative charge is still an estimate, not a billing ceiling, as ADR-0011 explains.
 - The database schema doesn't change.
+
+## Amendment 2026-12-29: Start returns an attempt only after its own commit
+
+**Problem.** The table in section 2 says that the complete expected effects prove "saved", and that the
+current state is returned. For Start, that isn't enough. Two callers with equal input can create equal
+records, if their clocks show the same time or were set back:
+
+1. Call A's commit fails in an uncertain way, and nothing was saved.
+2. Call B, with equal input, saves the attempt. B gets it, which is permission to send paid requests.
+3. A looks again, finds exactly the record that it expected, and gets the same permission.
+
+A test with a fixed clock reproduced this before the fix.
+
+**Decision.** For Start, this rule replaces the first row of that table:
+
+| Situation | Result of Start |
+|---|---|
+| SQLite confirmed this call's own commit | The attempt is returned |
+| The attempt is found after an uncertain commit | Unresolved. No attempt is returned, whoever saved it |
+| Exactly the state before the operation is found | Certainly not saved. The same transaction is tried again |
+| The expected failed run is found, because a limit allowed no attempt | Returned. It permits nothing, so its author doesn't matter |
+
+The table stays as it is for all other operations. They give no permission, so equal stored effects are
+enough. They confirm the stored effects, not that the input was the same.
+
+**What this guarantees.** Within one database file, one attempt is returned at most once.
+
+**What it doesn't.** The store doesn't know which process owns an attempt. Without the run's process lock,
+another process could stop an attempt that is still sending requests. Step 4.5 must hold that lock from
+before Start until the attempt has ended, and use a new random attempt ID for each Start.
+
+**Consequence.** In this rare case, an attempt can be saved that nobody may use. It keeps its allowance
+reserved until it is stopped. Its charge then follows section 2. The schema doesn't change.
