@@ -193,6 +193,26 @@ def failure_after_stop(
     return reason
 
 
+def failure_after_success(
+    run: WorkflowRun, attempts: Sequence[StageExecution], *, last_step: bool
+) -> RunFailureReason | None:
+    """Why a run fails although its attempt succeeded, or None if it doesn't.
+
+    After the last step, the run is complete, even if it used more than its budget. Otherwise the
+    next step needs at least the minimum. Its attempt limit can't be reached yet.
+
+    Args:
+        run: a live run.
+        attempts: all attempts of this run, including the one that succeeded, with its charge.
+        last_step: no step is left.
+
+    The errors are those of ``tokens_left``.
+    """
+    left = tokens_left(run, attempts)
+    min_output = _required(run.min_output_tokens, "min_output_tokens")
+    return None if last_step or left >= min_output else RunFailureReason.BUDGET_EXHAUSTED
+
+
 def _required(value: int | None, name: str) -> int:
     """Return a number that a live record must have, or refuse to calculate without it.
 

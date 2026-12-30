@@ -25,7 +25,13 @@ from agentic_sdlc.domain.models import (
     WorkflowRun,
     hash_content,
 )
-from agentic_sdlc.storage.run_store import NewAttempt, NewRun, StoppedAttempt
+from agentic_sdlc.storage.run_store import (
+    CompletedAttempt,
+    NewArtifact,
+    NewAttempt,
+    NewRun,
+    StoppedAttempt,
+)
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 FIXED_DATE = date(2026, 12, 15)  # web tests never depend on the real current date
@@ -318,3 +324,44 @@ def make_stop(
         "report": UsageReport(usage=usage, open_reserved_tokens=open_reserved),
     }
     return StoppedAttempt(**{**data, **overrides})
+
+
+def make_new_artifact(**overrides: Any) -> NewArtifact:
+    data: dict[str, Any] = {
+        "artifact_id": "art_1",
+        "artifact_type": ArtifactType.REQUIREMENTS,
+        "title": "Requirements: Customer wishlist",
+        "content": '{"summary": "wishlist"}',
+        "schema_version": "requirements/1",
+    }
+    return NewArtifact(**{**data, **overrides})
+
+
+DESIGN: dict[str, Any] = {
+    "artifact_id": "art_2",
+    "artifact_type": ArtifactType.DESIGN,
+    "title": "Design: Customer wishlist",
+    "schema_version": "design/1",
+}
+"""Changes that turn the default new artifact into that of a second step."""
+
+
+def make_complete(
+    number: int = 1,
+    *,
+    usage: TokenCounts | None = None,
+    open_reserved: int | None = 0,
+    artifact: dict[str, Any] | None = None,
+    **overrides: Any,
+) -> CompletedAttempt:
+    """The success of the given attempt, by default at the last step."""
+    data: dict[str, Any] = {
+        "attempt_id": f"att_{number}",
+        "model": "test-model",
+        "report": UsageReport(
+            usage=usage or make_counts(1_000, 500), open_reserved_tokens=open_reserved
+        ),
+        "artifact": make_new_artifact(**(artifact or {})),
+        "last_step": True,
+    }
+    return CompletedAttempt(**{**data, **overrides})

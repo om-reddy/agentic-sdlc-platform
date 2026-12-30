@@ -15,8 +15,8 @@ or not at all. The store knows nothing about agents, models or the order of the 
 Only the local transaction is ever tried again, and only after a fresh look at the stored state has
 shown that the first try left nothing behind.
 
-**A repeated call** of Create, Stop or a usage record is confirmed without writing if everything it
-would save is already stored. It is compared with the stored records, not with the earlier call's
+**A repeated call** of any operation except Start is confirmed without writing if everything
+it would save is already stored. It is compared with the stored records, not with the earlier call's
 input: two different reports that lead to the same records are the same to the store.
 
 **A repeated Start is always refused**, because a returned attempt is permission to send paid
@@ -49,17 +49,22 @@ from agentic_sdlc.domain.budget import (
     UsageReport,
     determine_charge,
     failure_after_stop,
+    failure_after_success,
     refusal_reason,
     stored_usage,
     tokens_left,
 )
 from agentic_sdlc.domain.models import (
     AgentRole,
+    Artifact,
+    ArtifactLink,
+    ArtifactType,
     AttemptTrigger,
     DomainModel,
     ErrorCode,
     ExecutionMode,
     FeatureRequest,
+    LinkRelation,
     NonEmptyStr,
     PositiveCount,
     Priority,
@@ -71,6 +76,7 @@ from agentic_sdlc.domain.models import (
     StageStatus,
     WorkflowRun,
     WorkspaceId,
+    hash_content,
 )
 from agentic_sdlc.storage.database import (
     primary_error_code,
@@ -199,6 +205,46 @@ class StoppedAttempt(DomainModel):
     token_limit_reached: bool = False
 
 
+class NewArtifact(DomainModel):
+    """The validated output of a step, as text. The store calculates its hash and version.
+
+    ``derived_from`` names the artifacts that were its input. They must belong to the same run.
+
+    The caller must check what needs the workflow definition or the content (Step 4.5): that
+    ``artifact_type`` is what the attempt's step produces, that ``derived_from`` names exactly the
+    artifacts the step has used, and that each of them still matched its hash.
+    """
+
+    artifact_id: NonEmptyStr
+    artifact_type: ArtifactType
+    title: NonEmptyStr
+    content: NonEmptyStr
+    schema_version: NonEmptyStr
+    derived_from: tuple[NonEmptyStr, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_parents(self) -> Self:
+        if len(set(self.derived_from)) != len(self.derived_from):
+            raise ValueError("derived_from must not name an artifact twice")
+        if self.artifact_id in self.derived_from:
+            raise ValueError("an artifact cannot be its own parent")
+        return self
+
+
+class CompletedAttempt(DomainModel):
+    """How an attempt succeeded.
+
+    ``last_step`` is the caller's claim that every step of the workflow has now completed. The store
+    doesn't know the workflow, so it can't check this. A wrong claim finishes the run too early.
+    """
+
+    attempt_id: NonEmptyStr
+    model: NonEmptyStr
+    report: UsageReport
+    artifact: NewArtifact
+    last_step: bool
+
+
 # ----- The store --------------------------------------------------------------------------
 
 
@@ -218,7 +264,7 @@ class _Change[T](Protocol):
     def apply(self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime) -> T:
         """Check the conditions and write. Never commits.
 
-        ``now`` is later than the stored times of the run and its attempts.
+        ``now`` is later than the stored times of the run, its attempts and artifacts.
         """
 
 
@@ -326,6 +372,44 @@ class RunStore:
             StateConflictError: the attempt has already ended in another way.
         """
         return self._write(_Stop(stop))
+
+    def complete_attempt(self, done: CompletedAttempt) -> WorkflowRun:
+        """Save a step's artifact and links, and end its attempt as succeeded, all together.
+
+        The run becomes ``succeeded`` after the last step. Otherwise it stays ``running``, or fails
+        if too little budget is left for another step. An answer that was paid for is saved in any
+        case, also above the budget or with unknown usage.
+
+        If exactly this is already stored, nothing changes, and the run is returned as it is now,
+        even if it has moved on. That compares the artifact with its text and hash, its links, the
+        attempt with its charge, and the effect on the run.
+
+        Raises:
+            RunNotFoundError: there is no such attempt.
+            StateConflictError: the attempt has already ended in another way, a parent isn't an
+                artifact of this run, or the run already has an artifact of this type. A second
+                version would be rework, which isn't available yet.
+        """
+        return self._write(_Complete(done))
+
+    def mark_run_damaged(
+        self, run_id: str, *, expected: Literal[RunStatus.RUNNING, RunStatus.PAUSED]
+    ) -> WorkflowRun:
+        """End an unfinished run as failed, because its stored data can't be used any more.
+
+        The caller has found the damage, for example an artifact that doesn't match its hash. The
+        store doesn't check that. A finished run never changes, so its damage can only be reported.
+        So can a record that breaks the rules of its model: that raises ``StoredDataError`` here
+        too, because the store doesn't change a run that it can't read.
+
+        If the run is already marked, nothing changes.
+
+        Raises:
+            RunNotFoundError: there is no such run.
+            StateConflictError: the run isn't in the ``expected`` state, or an attempt is still
+                running. Stop it first, so that it is charged.
+        """
+        return self._write(_MarkDamaged(run_id, expected))
 
     # ----- Transactions -------------------------------------------------------------------
 
@@ -461,6 +545,16 @@ def _read_run_of(conn: sqlite3.Connection, attempt_id: str) -> RunDetail | None:
     return None if row is None else _read_run(conn, row["run_id"])
 
 
+def _read_links(conn: sqlite3.Connection, child_id: str) -> set[ArtifactLink]:
+    """Read and validate all links from an artifact to its parents."""
+    rows = conn.execute("SELECT * FROM artifact_links WHERE child_id = ?", (child_id,)).fetchall()
+    try:
+        return {ArtifactLink.model_validate(dict(row)) for row in rows}
+    except ValidationError:
+        pass  # raised below, without the original error
+    raise StoredDataError("a stored link of this artifact is invalid")
+
+
 def _require_run(detail: RunDetail | None) -> RunDetail:
     if detail is None:
         raise RunNotFoundError("there is no such run")
@@ -474,8 +568,41 @@ def _find_attempt(detail: RunDetail | None, attempt_id: str) -> tuple[RunDetail,
     raise RunNotFoundError("there is no such attempt")
 
 
+def _earlier_attempts(detail: RunDetail, attempt: StageExecution) -> list[StageExecution]:
+    """All other attempts of the run, except those that started later."""
+    # At most one attempt runs at a time, so the start times give the order. If two were ever
+    # equal, counting the other attempt is the careful choice: leaving one out frees budget.
+    return [
+        a
+        for a in detail.stages
+        if a.id != attempt.id
+        and not (a.started_at and attempt.started_at and a.started_at > attempt.started_at)
+    ]
+
+
+def _require_run_after(detail: RunDetail, ended_at: datetime, expected: WorkflowRun) -> None:
+    """Check the effect that a stored end of an attempt had on its run.
+
+    ``expected`` is the run right after that end. A finished run never changes, so the run can have
+    moved on only if the end left it unfinished:
+
+    - A later attempt started. Its own operations have changed the run since, so nothing more can be
+      compared, and any state of the run is possible.
+    - The run was marked as damaged. That changes only a few known fields, so all others must match.
+    """
+    run = detail.run
+    if any(a.started_at and a.started_at > ended_at for a in detail.stages):
+        fits = not expected.status.is_terminal
+    elif run.failure_reason is RunFailureReason.DAMAGED_DATA and not expected.status.is_terminal:
+        fits = run.updated_at is not None and run == _as_damaged(expected, run.updated_at)
+    else:
+        fits = run == expected
+    if not fits:
+        raise StateConflictError("the stored run doesn't match this end of the attempt")
+
+
 def _next_time(detail: RunDetail | None, now: datetime) -> datetime:
-    """The current time, but later than the stored times of the run and its attempts.
+    """The current time, but later than the stored times of the run, its attempts and artifacts.
 
     A computer's clock can be set back. Without this, a finished attempt could then end before it
     started and would be impossible to save. It also keeps the order of attempts unambiguous.
@@ -490,6 +617,7 @@ def _next_time(detail: RunDetail | None, now: datetime) -> datetime:
     run = detail.run
     times = [run.started_at, run.updated_at, run.finished_at]
     times += [time for a in detail.stages for time in (a.started_at, a.finished_at)]
+    times += [artifact.created_at for artifact in detail.artifacts]
     latest = max(time for time in times if time is not None)
     return max(now, latest + timedelta(microseconds=1))
 
@@ -497,6 +625,16 @@ def _next_time(detail: RunDetail | None, now: datetime) -> datetime:
 def _changed[T: BaseModel](record: T, **changes: object) -> T:
     """A copy with other values. Not ``model_copy``, which would skip the model's rules."""
     return type(record).model_validate({**record.model_dump(), **changes})
+
+
+def _as_damaged(run: WorkflowRun, at: datetime) -> WorkflowRun:
+    return _changed(
+        run,
+        status=RunStatus.FAILED,
+        failure_reason=RunFailureReason.DAMAGED_DATA,
+        updated_at=at,
+        finished_at=at,
+    )
 
 
 def _with_summary(
@@ -801,11 +939,7 @@ class _Stop:
         attempt, run = self._records(found, stored, stored.finished_at)
         if stored != attempt:
             raise StateConflictError("the attempt has already ended in another way")
-        moved_on = any(a.started_at and a.started_at > stored.finished_at for a in found.stages)
-        # A later attempt is possible only if this Stop paused the run.
-        fits = run.status is RunStatus.PAUSED if moved_on else run == found.run
-        if not fits:
-            raise StateConflictError("the stored run doesn't match this stop")
+        _require_run_after(found, stored.finished_at, run)
         return found.run
 
     def apply(
@@ -835,15 +969,8 @@ class _Stop:
             charged_tokens=charge.charged_tokens,
             charge_basis=charge.basis,
         )
-        # At most one attempt runs at a time, so the start times give the order. If two were ever
-        # equal, counting the other attempt is the careful choice: leaving one out frees budget.
-        earlier = [
-            a
-            for a in detail.stages
-            if a.id != stored.id
-            and not (a.started_at and stored.started_at and a.started_at > stored.started_at)
-        ]
-        reason: RunFailureReason | None = failure_after_stop(
+        earlier = _earlier_attempts(detail, stored)
+        reason = failure_after_stop(
             detail.run, earlier, attempt, token_limit_reached=stop.token_limit_reached
         )
         run = _with_summary(
@@ -855,3 +982,148 @@ class _Stop:
             finished_at=None if reason is None else at,
         )
         return attempt, run
+
+
+# ----- Complete ---------------------------------------------------------------------------
+
+
+class _Complete:
+    """Saves an artifact with its links, ends its attempt as succeeded and updates the run."""
+
+    def __init__(self, done: CompletedAttempt) -> None:
+        self._done = done
+        self._links: set[ArtifactLink] = set()  # the stored ones, read again in each transaction
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        # A run's records don't include the links, so they are read here, under the same lock.
+        self._links = _read_links(conn, self._done.artifact.artifact_id)
+        return _read_run_of(conn, self._done.attempt_id)
+
+    def find_result(self, detail: RunDetail | None) -> WorkflowRun | None:
+        found, stored = _find_attempt(detail, self._done.attempt_id)
+        if stored.finished_at is None:
+            return None
+        # As in Stop: calculate again what would have been saved, and compare all of it.
+        attempt, run = self._attempt_and_run(found, stored, stored.finished_at)
+        artifact, links = self._artifact_and_links(found, stored, stored.finished_at)
+        stored_artifacts = [a for a in found.artifacts if a.execution_id == stored.id]
+        if stored != attempt or stored_artifacts != [artifact] or self._links != set(links):
+            raise StateConflictError("the attempt has already ended in another way")
+        _require_run_after(found, stored.finished_at, run)
+        return found.run
+
+    def apply(
+        self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime
+    ) -> WorkflowRun:
+        found, stored = _find_attempt(detail, self._done.attempt_id)
+        new = self._done.artifact
+        if any(a.artifact_type is new.artifact_type for a in found.artifacts):
+            raise StateConflictError(f"the run already has an artifact of type {new.artifact_type}")
+        if not set(new.derived_from) <= {a.id for a in found.artifacts}:
+            raise StateConflictError("a parent is not an artifact of this run")
+        attempt, run = self._attempt_and_run(found, stored, now)
+        artifact, links = self._artifact_and_links(found, stored, now)
+        # The database fixes this order: links before their child, an artifact only while its
+        # attempt is running, and the run's end only when no attempt is.
+        for link in links:
+            _insert(conn, "artifact_links", link)
+        _insert(conn, "artifacts", artifact)
+        _update(conn, "stage_executions", stored, attempt)
+        _update(conn, "workflow_runs", found.run, run)
+        return run
+
+    def _attempt_and_run(
+        self, detail: RunDetail, stored: StageExecution, at: datetime
+    ) -> tuple[StageExecution, WorkflowRun]:
+        """The attempt and the run as they are right after this Complete."""
+        done = self._done
+        charge = determine_charge(stored, done.report)
+        attempt = _changed(
+            stored,
+            status=StageStatus.SUCCEEDED,
+            finished_at=at,
+            error_code=None,
+            model=done.model,
+            **charge.usage.model_dump(),
+            open_reserved_tokens=charge.open_reserved_tokens,
+            charged_tokens=charge.charged_tokens,
+            charge_basis=charge.basis,
+        )
+        attempts = (*_earlier_attempts(detail, stored), attempt)
+        reason = failure_after_success(detail.run, attempts, last_step=done.last_step)
+        if reason is not None:
+            status = RunStatus.FAILED
+        else:
+            status = RunStatus.SUCCEEDED if done.last_step else RunStatus.RUNNING
+        run = _with_summary(
+            detail.run,
+            attempts,
+            status=status,
+            failure_reason=reason,
+            updated_at=at,
+            finished_at=at if status.is_terminal else None,
+        )
+        return attempt, run
+
+    def _artifact_and_links(
+        self, detail: RunDetail, attempt: StageExecution, at: datetime
+    ) -> tuple[Artifact, list[ArtifactLink]]:
+        new, request_id = self._done.artifact, detail.feature_request.id
+        artifact = Artifact(
+            id=new.artifact_id,
+            run_id=detail.run.id,
+            stage=attempt.stage,
+            artifact_type=new.artifact_type,
+            title=new.title,
+            content=new.content,
+            execution_mode=ExecutionMode.LIVE,
+            created_at=at,
+            feature_request_id=request_id,
+            execution_id=attempt.id,
+            content_version=1,  # later versions need rework, which isn't available yet
+            schema_version=new.schema_version,
+            content_sha256=hash_content(new.content),  # of exactly the text that is stored
+        )
+        links = [
+            ArtifactLink(
+                child_id=artifact.id,
+                parent_id=parent_id,
+                feature_request_id=request_id,
+                relation=LinkRelation.DERIVED_FROM,
+            )
+            for parent_id in new.derived_from
+        ]
+        return artifact, links
+
+
+# ----- Damage -----------------------------------------------------------------------------
+
+
+class _MarkDamaged:
+    """Ends an unfinished run as failed because of damaged data."""
+
+    def __init__(self, run_id: str, expected: RunStatus) -> None:
+        if expected not in (RunStatus.RUNNING, RunStatus.PAUSED):
+            raise ValueError("only a running or paused run can be marked as damaged")
+        self._run_id = run_id
+        self._expected = expected
+
+    def read(self, conn: sqlite3.Connection) -> RunDetail | None:
+        return _read_run(conn, self._run_id)
+
+    def find_result(self, detail: RunDetail | None) -> WorkflowRun | None:
+        run = _require_run(detail).run
+        # Nobody gets a permission from this result, so it doesn't matter who marked the run.
+        return run if run.failure_reason is RunFailureReason.DAMAGED_DATA else None
+
+    def apply(
+        self, conn: sqlite3.Connection, detail: RunDetail | None, now: datetime
+    ) -> WorkflowRun:
+        found = _require_run(detail)
+        if found.run.status is not self._expected:
+            raise StateConflictError(f"the run is {found.run.status}, not {self._expected}")
+        if any(a.status is StageStatus.RUNNING for a in found.stages):
+            raise StateConflictError("an attempt of this run is still running")
+        run = _as_damaged(found.run, now)
+        _update(conn, "workflow_runs", found.run, run)
+        return run

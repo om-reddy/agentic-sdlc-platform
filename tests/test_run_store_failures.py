@@ -32,7 +32,9 @@ from agentic_sdlc.storage.schema import (
     open_existing_database,
 )
 from factories import (
+    DESIGN,
     T0,
+    make_complete,
     make_counts,
     make_live_artifact,
     make_live_attempt,
@@ -564,13 +566,28 @@ def stop(store: RunStore) -> object:
     return store.stop_attempt(make_stop(usage=make_counts(50, 20), open_reserved=0))
 
 
+def complete(store: RunStore) -> object:
+    return store.complete_attempt(
+        make_complete(2, artifact={**DESIGN, "derived_from": ("art_1",)}, last_step=True)
+    )
+
+
+def mark(store: RunStore) -> object:
+    return store.mark_run_damaged("run_live", expected=RunStatus.RUNNING)
+
+
 def prepare(path: Path, operation: Callable[[RunStore], object]) -> None:
     """Bring a new database into the state that the operation needs."""
     store = RunStore(path, clock=lambda: T0)
     store.create_run(make_new_run())
     if operation is start:
         return prepare_paused(store)
+    if operation is mark:
+        return None
     store.start_attempt(make_new_attempt())
+    if operation is complete:
+        store.complete_attempt(make_complete(last_step=False))
+        store.start_attempt(make_new_attempt(2, stage="design", attempt=1))
     if operation is start_without_budget:
         # The database doesn't know the budget rule, so a run can be paused with too little left.
         run_sql(
@@ -589,12 +606,13 @@ def prepare_paused(store: RunStore) -> None:
 
 OPERATIONS = pytest.mark.parametrize(
     ("operation", "statements"),
-    [(start, 2), (start_without_budget, 1), (record, 2), (stop, 2)],
+    [(start, 2), (start_without_budget, 1), (record, 2), (stop, 2), (complete, 4), (mark, 1)],
     ids=lambda value: getattr(value, "__name__", ""),
 )
 FOUND_LATER = pytest.mark.parametrize(
     ("operation", "statements"),
-    [(start_without_budget, 1), (record, 2), (stop, 2)],  # not Start: see TestAuthorization
+    # Not Start: see TestAuthorization.
+    [(start_without_budget, 1), (record, 2), (stop, 2), (complete, 4), (mark, 1)],
     ids=lambda value: getattr(value, "__name__", ""),
 )
 
@@ -789,6 +807,53 @@ class TestAuthorization:
         prepare(path, start)
         commits.plan = [not_saved]
         assert store.start_attempt(make_new_attempt(2)).attempt is not None
+
+
+class TestUncertainComplete:
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"artifact": {"content": "other"}},
+            {"artifact": {"title": "other"}},
+            {"artifact": {"artifact_id": "other"}},
+            {"model": "other"},
+            {"open_reserved": 1},
+            {"last_step": False},
+        ],
+        ids=str,
+    )
+    def test_another_result_is_not_mistaken_for_it(
+        self,
+        path: Path,
+        store: RunStore,
+        commits: Commits,
+        monkeypatch: pytest.MonkeyPatch,
+        change: dict[str, Any],
+    ) -> None:
+        store.create_run(make_new_run())
+        store.start_attempt(make_new_attempt())
+        other = make_complete(**change)
+        before_second_look(monkeypatch, commits, lambda: store.complete_attempt(other))
+        commits.plan = [not_saved]
+        with pytest.raises(SaveUncertainError):
+            store.complete_attempt(make_complete())
+
+    def test_an_interrupted_complete_can_be_repeated(
+        self, path: Path, store: RunStore, commits: Commits
+    ) -> None:
+        def commit_then_interrupt(commit: RealCommit) -> None:
+            commit()
+            raise KeyboardInterrupt
+
+        prepare(path, complete)
+        commits.plan = [commit_then_interrupt]
+        with pytest.raises(KeyboardInterrupt):
+            complete(store)
+        before = content(path)
+        with pytest.raises(StateConflictError):  # a Stop can't undo the finished work
+            store.stop_attempt(make_stop(2))
+        complete(store)
+        assert content(path) == before
 
 
 class TestUncertainStop:

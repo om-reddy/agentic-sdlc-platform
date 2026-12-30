@@ -266,8 +266,11 @@ completed the stage.
 - [ ] Each connection's integrity settings and live marker are confirmed before writing. Every change names the state it expects, and a second writer is refused or waits without losing an update.
 
 *Step 4.5, engine:*
-- [ ] A run succeeds only when every step of its workflow has completed. That the database allows the change is never taken as proof.
-- [ ] An artifact's hash is checked every time before it is used.
+- [ ] A run succeeds only when every step of its workflow has completed. That the database allows the change is never taken as proof. The engine calculates `last_step` from the workflow definition and the stored attempts, never from a step's own claim. The run store can't check it.
+- [ ] Steps run only in the order of the workflow definition. A step starts only when every step before it has succeeded. The run store accepts any step that hasn't succeeded yet.
+- [ ] Each step's artifact type is fixed in the workflow definition and checked before Complete. The run store accepts any type for any step.
+- [ ] An artifact's hash is checked every time before it is used, including every parent before a step gets it. Damage ends an unfinished run through `mark_run_damaged`, after a running attempt has been stopped.
+- [ ] `derived_from` names exactly the artifacts that the step was given. The run store checks only that they belong to the same run.
 - [ ] The run's process lock is held from before Start until the attempt has ended, and every Start gets a new random attempt ID. The run store returns an attempt only after its own confirmed commit, but it doesn't know who owns one. Only the lock and the new ID prove that. Without that proof, no attempt is stopped with a charge of zero.
 - [ ] After an interrupted or uncertain Start, "no such attempt" means "never saved" only if the database is still the same file. The run store compares files only within one call.
 - [ ] Before every attempt, the attempt limit and the remaining budget are checked. After a crash, a person decides, and no model request is repeated automatically.
