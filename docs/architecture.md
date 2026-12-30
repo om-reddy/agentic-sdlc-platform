@@ -34,7 +34,7 @@ flowchart LR
     db[("SQLite file<br/>data/demo.sqlite3")]
     domain["Domain models<br/>agentic_sdlc.domain"]
     seed["Demo data generator<br/>agentic_sdlc.demo"]
-    live["Orchestrator and agents<br/>(planned)"]
+    live["Workflow engine<br/>(not connected yet)"]
 
     browser -->|GET| mw --> routes
     routes --> deps --> repo
@@ -58,6 +58,7 @@ models are shared by every layer.
 | Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema, versioning and safe creation (`schema.py`), database rules (`triggers.py`), `WorkflowRepository` (`repository.py`), which contains the queries of the dashboard and writes demo data, and `RunStore` (`run_store.py`), the only code that changes live runs. See [Run store](#run-store-stage-4). |
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
+| Orchestration (Stage 4) | `agentic_sdlc.orchestration` | Runs a fixed workflow step by step and continues it after a stop or crash. The workflow's definition (`definition.py`), the comparison with a stored run (`progress.py`), one lock per run (`run_lock.py`), the contract for steps (`step.py`) and the engine (`engine.py`). See [Workflow engine](#workflow-engine-stage-4). |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
 | LLM (Stage 2) | `agentic_sdlc.llm` | Provider-neutral boundary for model requests ([ADR-0008](adr/0008-llm-client-without-agent-framework.md)): request, response and conversation models with validated limits, including tools and an optional output schema (`models.py`), a typed error hierarchy (`errors.py`), the `LLMClient` protocol (`client.py`), `FakeLLMClient`, a deterministic offline client for tests (`fake.py`), the Anthropic adapter's validated settings (`settings.py`), and `AnthropicClient`, the Anthropic adapter (`anthropic_client.py`), the only application module that imports the Anthropic SDK. |
 | Agents (Stages 2 and 3) | `agentic_sdlc.agents` | Agents that turn one input into one result. `BoundedAgent` (`bounded.py`), the only base class, may use tools and send several requests within limits, and `RequirementsAgent` (`requirements.py`) uses it. Also the model options (`models.py`), the limits, events and result of a bounded run (`runs.py`) and the agents' own errors (`errors.py`). See [Agents](#agents-stage-2) and [Bounded agent runs](#bounded-agent-runs-stage-3). |
@@ -76,8 +77,9 @@ LLM, tools and workspace packages. The CLI imports the adapter only inside
 its default client factory, never at module level, and never imports the Anthropic SDK
 directly; tests enforce both. The workspace package imports only the standard library and
 Pydantic, and only the tools package and the CLI use it, which tests also enforce. Storage imports
-only the domain. Nothing uses the run store yet, and tests check that the website, the services and the
-demo never do.
+only the domain. The orchestration imports only storage and the domain, never agents, the LLM package or
+the website. It is the only user of the run store, and nothing uses the orchestration yet. Tests check
+all of this.
 
 ## Request and response flow
 
@@ -203,8 +205,8 @@ orchestrator must confirm that every step has completed.
 
 ### Run store (Stage 4)
 
-`RunStore` saves live runs in an existing live database. No application code uses it or creates a live
-database yet. The orchestrator (Step 4.5) will be its first user. The decisions are in
+`RunStore` saves live runs in an existing live database. Only the [workflow engine](#workflow-engine-stage-4)
+uses it, and no application code creates a live database yet. The decisions are in
 [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) and
 [ADR-0012](adr/0012-run-store-connections-and-commit-reconciliation.md).
 
@@ -244,13 +246,13 @@ flowchart TD
   set back, they aren't exact measurements.
 
 **What the store doesn't check.** It doesn't know the workflow, and it doesn't know who owns an attempt. The
-orchestrator must check the order of steps, `last_step`, the artifact type, the parents and their hashes, and
-must hold the run's process lock. The [roadmap](roadmap.md) lists these as requirements for Step 4.5.
+[workflow engine](#workflow-engine-stage-4) checks the order of steps, `last_step`, the artifact type, the
+parents and their hashes, and holds the run's process lock.
 
 **Known limits:**
 
-- A replaced database file is noticed only within one operation, and not if its content is overwritten in place
-  or a new file gets the number of a deleted one.
+- One `RunStore` accepts only the file that it used first. It can't notice content that is overwritten in
+  place, or a new file that gets the number of a deleted one.
 - A run with a record that breaks its model's rules can only be reported, not marked as damaged.
 - The errors behind the store's own errors can contain stored text, so they must never be shown or logged.
 
@@ -363,6 +365,57 @@ is repeated in the transaction that makes the change.
 
 "Exactly" is checked with a fingerprint: a hash of every table, index, trigger and view. Any schema
 change therefore needs a new schema version.
+
+## Workflow engine (Stage 4)
+
+The engine runs a workflow that is fixed in code. No agent step and no command uses it yet: the tests use
+fake steps. The decisions are in [ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) and
+[ADR-0013](adr/0013-workflow-engine-ownership-and-recovery.md).
+
+```mermaid
+flowchart TD
+    start["start: choose random IDs"] --> lock1["Take the run's lock"] --> create["Create the run"] --> check
+    resume["resume: find the run"] --> lock2["Take the run's lock"] --> check
+    check{"Read only: does the run<br/>fit the workflow?"}
+    check -->|"No"| refuse["Refuse, change nothing"]
+    check -->|"Abandoned attempt"| abandoned["Stop it, charge its allowance"] --> check
+    check -->|"Damaged"| damaged["Mark the run as failed"]
+    check -->|"Finished"| finished["Return the result"]
+    check -->|"A step is left"| begin["Start: save the attempt"]
+    begin --> work["Prepare and execute the step"]
+    work -->|"Valid result"| complete["Complete: save the artifact"] --> check
+    work -->|"Error or Ctrl+C"| stopped["Stop: save the usage, end"]
+```
+
+- **The next step follows from the stored state alone.** A completed step never runs again. A stopped step runs
+  again only if a person resumes the run.
+- **Checked before every step:** the version, order, agents, attempt numbers, artifact types and formats, the
+  parents and every hash. The parents that are saved are exactly the inputs that the step got.
+- **One process per run.** An operating-system lock in `locks/`, next to the database, is held during all work.
+  The database's folder must be private.
+
+| Ending of an attempt | Charge |
+|---|---|
+| Never executed, in the process that started it | 0 |
+| Executed, and the step reports its usage completely | The usage, plus open reservations |
+| The report fails or is incomplete, or the process has died | At least the allowance |
+
+**Adding a step** needs an entry in the definition with a new workflow version, and an object with four parts:
+
+| Part | Task |
+|---|---|
+| `prompt_version`, `agent_token_limit` | Saved with each attempt |
+| `prepare` | Gets the inputs and the workspace ID. Must not send a paid request |
+| `execute`, `usage` | Does the work once, and reports the tokens after every ending |
+| `clean_up` | Removes the attempt's workspace |
+
+**Known limits:**
+
+- A crash inside a step loses that step's work. A paid request can be repeated, but only by `resume`.
+- A process that is killed after an attempt has ended, but before its cleanup, leaves the workspace behind. The
+  30-day cleanup removes it.
+- The lock needs macOS or Linux and a local disk. The user's own programs could still delete a lock file.
+- After a new workflow version, unfinished older runs can't continue.
 
 ## Domain models and service layer
 
@@ -1846,7 +1899,7 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 Following the [roadmap](roadmap.md):
 
-1. An orchestrator that writes `live` records through the run store.
+1. The requirements agent as the first real step of the workflow engine, and commands to run and resume it.
 2. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
 3. Approval actions in the dashboard, with authentication, and a Requirements Traceability
