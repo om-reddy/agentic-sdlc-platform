@@ -17,8 +17,9 @@ correction can instead be added at the end as a dated amendment. The original te
 | [0008](0008-llm-client-without-agent-framework.md) | Provider-neutral LLM client on the Anthropic SDK, without an agent framework | Accepted |
 | [0009](0009-tool-use-loop-and-workspace-sandbox.md) | Tool-use loop, structured output and workspace sandbox | Accepted |
 | [0010](0010-paid-instance-and-custom-domain.md) | Paid Render instance and a custom domain for the public demo | Accepted |
-| [0011](0011-workflow-orchestration-and-run-state.md) | Sequential workflow orchestration with persistent run state and a run-wide token budget | Accepted; partly superseded by [0012](0012-run-store-connections-and-commit-reconciliation.md) |
+| [0011](0011-workflow-orchestration-and-run-state.md) | Sequential workflow orchestration with persistent run state and a run-wide token budget | Accepted; partly superseded by [0012](0012-run-store-connections-and-commit-reconciliation.md) and [0013](0013-workflow-engine-ownership-and-recovery.md) |
 | [0012](0012-run-store-connections-and-commit-reconciliation.md) | Run store connections, commit reconciliation and conservative charges | Accepted; amended 2026-12-29 |
+| [0013](0013-workflow-engine-ownership-and-recovery.md) | Workflow engine: ownership, compatibility and recovery | Accepted |
 
 Decisions planned in [the roadmap](../roadmap.md), such as the observability design, will
 receive the next free numbers when they are made.

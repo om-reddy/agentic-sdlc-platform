@@ -25,10 +25,12 @@ finds the attempt after an uncertain commit, another caller with the same input 
 so the outcome is uncertain. Within one database file, one attempt is therefore returned at most
 once.
 
-**That look needs the same file.** An empty replacement would seem to prove that nothing was saved.
-The store therefore compares the file's identity (device and file number), and reports a replaced
-file as uncertain. It can't notice a file whose content was overwritten in place, a new file that
-got the number of a deleted one (possible on Linux), or a replacement after the last look.
+**One store works with one file for its whole life.** An empty replacement would seem to prove that
+nothing was ever saved. The store therefore remembers the identity (device and file number) of the
+first file that it used, and refuses every other one with ``DatabaseReplacedError``. If that happens
+while it looks again after an uncertain commit, the outcome stays uncertain. It can't notice a file
+whose content was overwritten in place, a new file that got the number of a deleted one (possible on
+Linux), or a replacement after the last look.
 
 **Never show an error's cause or traceback to a user.** The messages of this module's own errors are
 safe, but the errors behind them can contain details of stored records.
@@ -129,6 +131,10 @@ class SaveUncertainError(RunStoreError):
 
 class StoredDataError(RunStoreError):
     """A stored record is missing or breaks the rules of its model, so it can't be used."""
+
+
+class DatabaseReplacedError(UnsupportedDatabaseError):
+    """This isn't the file that the store has used before. Stop: nothing was saved by this call."""
 
 
 # ----- Input ------------------------------------------------------------------------------
@@ -277,7 +283,8 @@ class RunStore:
     """Creates and changes live runs in one existing live database.
 
     Besides the errors above, a method raises ``UnsupportedDatabaseError`` if the file is missing
-    or isn't a current live database, and ``IntegritySettingError`` if a needed SQLite setting
+    or isn't a current live database (``DatabaseReplacedError`` if it isn't the same file as
+    before), and ``IntegritySettingError`` if a needed SQLite setting
     can't be turned on. In both cases, nothing was saved. The same is true for any other error,
     which would be a programming mistake.
     """
@@ -300,6 +307,12 @@ class RunStore:
         self._path = path
         self._clock = clock
         self._wait_seconds = wait_seconds
+        self._file: _FileIdentity | None = None  # set by the first successful opening
+
+    @property
+    def path(self) -> Path:
+        """The database file, for the lock files that belong next to it."""
+        return self._path
 
     def get_run(self, run_id: str) -> RunDetail | None:
         """Return a run with all its records as they were at one moment, or None.
@@ -308,8 +321,17 @@ class RunStore:
             StoredDataError: a record can't be used.
             sqlite3.Error: the database was locked for too long, or can't be read.
         """
-        with self._transaction("BEGIN") as (conn, _):
+        with self._transaction("BEGIN") as conn:
             return _read_run(conn, run_id)
+
+    def get_run_with_links(self, run_id: str) -> tuple[RunDetail, frozenset[ArtifactLink]] | None:
+        """Like ``get_run``, with all links from the run's artifacts to their parents."""
+        with self._transaction("BEGIN") as conn:
+            detail = _read_run(conn, run_id)
+            if detail is None:
+                return None
+            links = [link for a in detail.artifacts for link in _read_links(conn, a.id)]
+            return detail, frozenset(links)
 
     def create_run(self, new: NewRun) -> WorkflowRun:
         """Save the feature request, the run and its completed intake step.
@@ -367,8 +389,8 @@ class RunStore:
 
         Raises:
             RunNotFoundError: there is no such attempt. After an uncertain or interrupted Start,
-                this means that it was never saved, but only if the database is still the same
-                file. The store compares files within one call, not between two calls.
+                this means that it was never saved, if the same ``RunStore`` is used. It accepts
+                only one file.
             StateConflictError: the attempt has already ended in another way.
         """
         return self._write(_Stop(stop))
@@ -414,12 +436,14 @@ class RunStore:
     # ----- Transactions -------------------------------------------------------------------
 
     @contextmanager
-    def _transaction(self, begin: str) -> Iterator[tuple[sqlite3.Connection, _FileIdentity]]:
+    def _transaction(self, begin: str) -> Iterator[sqlite3.Connection]:
         """Open a checked connection with a transaction, and always end and close both.
 
         Whatever wasn't committed is rolled back, also after an error or Ctrl+C.
         """
         identity = _file_identity(self._path)
+        if self._file is not None and identity != self._file:
+            raise DatabaseReplacedError("the database file was replaced or removed")
         conn = open_existing_database(
             self._path, DatabaseKind.LIVE, wait_seconds=self._wait_seconds
         )
@@ -431,8 +455,9 @@ class RunStore:
             verify_durable_writes(conn)
             # The same file before opening and now, so the connection belongs to that file.
             if identity is None or _file_identity(self._path) != identity:
-                raise UnsupportedDatabaseError("the database file was replaced while it was opened")
-            yield conn, identity
+                raise DatabaseReplacedError("the database file was replaced while it was opened")
+            self._file = identity
+            yield conn
         finally:
             try:
                 _clean_up("rollback", conn.rollback)
@@ -442,16 +467,13 @@ class RunStore:
     def _write[T](self, change: _Change[T]) -> T:
         """Carry out a change, and find out what happened if its commit is uncertain."""
         before: RunDetail | None = None
-        file_before: _FileIdentity | None = None
         uncertain = False
         for tries_left in range(SAVE_TRIES, -1, -1):
             commit_started = False
             try:
                 # IMMEDIATE takes the write lock before anything is read, so no other process can
                 # change the state between the checks and the write.
-                with self._transaction("BEGIN IMMEDIATE") as (conn, file):
-                    if uncertain and file != file_before:
-                        raise StateConflictError("the database file was replaced")
+                with self._transaction("BEGIN IMMEDIATE") as conn:
                     detail = change.read(conn)
                     result = change.find_result(detail)
                     if result is not None:
@@ -459,7 +481,7 @@ class RunStore:
                     if uncertain and detail != before:
                         raise StateConflictError("the run changed in the meantime")
                     # From here on it is certain that an earlier try saved nothing.
-                    before, file_before, uncertain = detail, file, False
+                    before, uncertain = detail, False
                     if tries_left == 0:
                         raise NotSavedError("saving failed repeatedly; nothing was saved")
                     result = change.apply(conn, detail, _next_time(detail, self._clock()))
