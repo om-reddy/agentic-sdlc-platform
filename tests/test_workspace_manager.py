@@ -4,7 +4,7 @@ import os
 import shutil
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,9 @@ from agentic_sdlc.workspace import (
     OutputSaveError,
     ProjectFileError,
     WorkspaceClosedError,
+    WorkspaceExistsError,
     WorkspaceManager,
+    WorkspaceRemovalError,
     WorkspaceSettings,
     WorkspaceSetupError,
     locate_project_root,
@@ -265,6 +267,216 @@ class TestPreparation:
             target.mkdir(mode=0o700)
         path.symlink_to(target)
         with pytest.raises(WorkspaceSetupError), WorkspaceManager(tmp_path).create_run():
+            pytest.fail("the run must not start")
+        assert run_folders(tmp_path) == []
+
+
+INVALID_IDS = [
+    "", "a" * 31, "a" * 33, "A" * 32, "g" * 32, "a" * 32 + "\n", "../" + "a" * 29, "/" + "a" * 31,
+    ".", "..", "a" * 31 + "\x00", "\u0661" * 32,
+]  # fmt: skip
+
+
+class TestChosenId:
+    """A workflow saves the ID first, so that it can remove the folder even after a crash."""
+
+    unfinished: Any = None
+
+    def crash(self, root: Path, manager: WorkspaceManager, run_id: str) -> Path:
+        """Leave a folder behind, as a killed process does: closing never happens."""
+        run = manager.create_run(run_id)
+        run.__enter__()
+        self.unfinished = run  # otherwise Python would close it now
+        return root / ".workspaces" / run_id
+
+    @pytest.fixture(autouse=True)
+    def _close_unfinished(self) -> Iterator[None]:
+        self.unfinished = None
+        yield
+        if self.unfinished is not None:
+            self.unfinished.__exit__(None, None, None)
+
+    def test_the_folder_has_the_id_and_nothing_is_left(
+        self, tmp_path: Path, manager: WorkspaceManager
+    ) -> None:
+        with manager.create_run(OLD_RUN) as run:
+            (folder,) = run_folders(tmp_path)
+            assert (run.run_id, folder.name) == (OLD_RUN, OLD_RUN)
+            assert {p.name for p in folder.iterdir()} == {"project", "output", ".owner"}
+            assert permissions(folder / ".owner") == 0o600
+            assert ".owner" not in str(run.files.list_files())  # it is outside of the project
+        assert (run.cleanup_failed, run_folders(tmp_path)) == (False, [])
+        manager.remove_run(OLD_RUN)  # missing is fine
+
+    @pytest.mark.parametrize("run_id", INVALID_IDS, ids=repr)
+    def test_an_invalid_id_is_refused_before_anything_is_touched(
+        self, tmp_path: Path, manager: WorkspaceManager, run_id: str
+    ) -> None:
+        with pytest.raises(ValueError, match="32 lowercase") as caught, manager.create_run(run_id):
+            pytest.fail("the run must not start")
+        assert str(caught.value) == "a run ID must have 32 lowercase hexadecimal digits"
+        with pytest.raises(ValueError, match="32 lowercase"):
+            manager.remove_run(run_id)
+        assert not (tmp_path / ".workspaces").exists()
+
+    @pytest.mark.parametrize("kind", ["folder", "own", "file", "link"])
+    def test_an_existing_entry_is_refused_and_left_alone(
+        self, tmp_path: Path, manager: WorkspaceManager, kind: str
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        entry = tmp_path / ".workspaces" / OLD_RUN
+        if kind == "own":
+            self.crash(tmp_path, manager, OLD_RUN)
+        else:
+            entry.parent.mkdir(mode=0o700)
+        if kind == "folder":
+            (entry / "keep").mkdir(parents=True)
+        elif kind == "file":
+            entry.write_text("keep")
+        elif kind == "link":
+            entry.symlink_to(outside)
+        before = sorted((p, p.lstat().st_ino) for p in entry.parent.rglob("*"))
+        with pytest.raises(WorkspaceExistsError), manager.create_run(OLD_RUN):
+            pytest.fail("the run must not start")
+        assert sorted((p, p.lstat().st_ino) for p in entry.parent.rglob("*")) == before
+
+    def test_another_process_can_remove_what_a_crash_left(
+        self, tmp_path: Path, manager: WorkspaceManager
+    ) -> None:
+        folder = self.crash(tmp_path, manager, OLD_RUN)
+        with manager.create_run() as other:
+            WorkspaceManager(tmp_path).remove_run(OLD_RUN)
+            assert not folder.exists()
+            assert [f.name for f in run_folders(tmp_path)] == [other.run_id]
+
+    def test_nothing_to_remove_creates_nothing(
+        self, tmp_path: Path, manager: WorkspaceManager
+    ) -> None:
+        manager.remove_run(OLD_RUN)
+        assert run_folders(tmp_path) == []
+
+    @pytest.mark.parametrize(
+        "change",
+        ["no owner file", "another owner", "longer", "empty", "owner is a link", "hard link"]
+        + ["owner is a folder", "pipe"],
+    )
+    def test_a_folder_without_proof_is_never_removed(
+        self, tmp_path: Path, manager: WorkspaceManager, change: str
+    ) -> None:
+        folder = self.crash(tmp_path, manager, OLD_RUN)
+        owner = folder / ".owner"
+        real = tmp_path / "real-owner"
+        real.write_text(OLD_RUN)
+        owner.unlink()
+        if change == "another owner":
+            owner.write_text(NEW_RUN)
+        elif change == "longer":
+            owner.write_text(OLD_RUN + "x")
+        elif change == "empty":
+            owner.write_text("")
+        elif change == "owner is a link":
+            owner.symlink_to(real)
+        elif change == "hard link":
+            owner.hardlink_to(real)
+        elif change == "owner is a folder":
+            owner.mkdir()
+        elif change == "pipe":
+            os.mkfifo(owner)
+        before = open_descriptors()
+        with pytest.raises(WorkspaceRemovalError) as caught:
+            manager.remove_run(OLD_RUN)
+        assert str(tmp_path) not in "".join(traceback.format_exception(caught.value)[-1:])
+        assert (folder / "project" / "README.md").is_file()
+        assert open_descriptors() == before
+
+    @pytest.mark.parametrize("kind", ["link", "file", "folder of an ask run", "renamed run"])
+    def test_a_replaced_folder_is_never_removed(
+        self, tmp_path: Path, manager: WorkspaceManager, kind: str
+    ) -> None:
+        entry = self.crash(tmp_path, manager, OLD_RUN)
+        moved = tmp_path / "moved"
+        entry.rename(moved)
+        if kind == "link":  # to a folder that does have the right owner file
+            entry.symlink_to(moved)
+        elif kind == "file":
+            entry.write_text("keep")
+        elif kind == "folder of an ask run":
+            shutil.copytree(moved, entry)
+            (entry / ".owner").unlink()
+        else:
+            shutil.copytree(moved, entry)
+            (entry / ".owner").write_text(NEW_RUN)
+        with pytest.raises(WorkspaceRemovalError):
+            manager.remove_run(OLD_RUN)
+        assert entry.is_symlink() or entry.exists()
+        assert (moved / "project" / "README.md").is_file()
+
+    @pytest.mark.parametrize("chosen", [None, OLD_RUN], ids=["random", "chosen"])
+    def test_a_folder_that_took_the_place_of_the_open_run_is_left_alone(
+        self, tmp_path: Path, manager: WorkspaceManager, chosen: str | None
+    ) -> None:
+        with manager.create_run(chosen) as run:
+            entry = tmp_path / ".workspaces" / run.run_id
+            entry.rename(tmp_path / "moved")
+            shutil.copytree(tmp_path / "moved", entry)
+        assert run.cleanup_failed
+        assert (entry / "project" / "README.md").is_file()
+
+    def test_a_folder_of_another_user_is_never_removed(
+        self, tmp_path: Path, manager: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = self.crash(tmp_path, manager, OLD_RUN)
+        real_fstat = os.fstat
+
+        def fstat(fd: int) -> Any:
+            status = real_fstat(fd)
+            if status.st_ino != folder.stat().st_ino:
+                return status
+            return os.stat_result([*status[:4], status.st_uid + 1, *status[5:10]])
+
+        monkeypatch.setattr(os, "fstat", fstat)
+        with pytest.raises(WorkspaceRemovalError):
+            manager.remove_run(OLD_RUN)
+        assert folder.is_dir()
+
+    @needs_file_permissions
+    def test_an_incomplete_removal_is_an_error(
+        self, tmp_path: Path, manager: WorkspaceManager
+    ) -> None:
+        folder = self.crash(tmp_path, manager, OLD_RUN)
+        (folder / "project").chmod(0o500)
+        with pytest.raises(WorkspaceRemovalError):
+            manager.remove_run(OLD_RUN)
+        (folder / "project").chmod(0o700)
+
+    def test_a_saved_result_is_kept(self, tmp_path: Path, manager: WorkspaceManager) -> None:
+        with manager.create_run(OLD_RUN) as run:
+            saved = run.save_requirements(Note(text="kept"))
+        manager.remove_run(OLD_RUN)
+        assert saved.path.is_file()
+
+    def test_an_unsafe_workspaces_folder_is_refused(
+        self, tmp_path: Path, manager: WorkspaceManager
+    ) -> None:
+        folder = self.crash(tmp_path, manager, OLD_RUN)
+        folder.parent.chmod(0o755)
+        with pytest.raises(WorkspaceSetupError):
+            manager.remove_run(OLD_RUN)
+        assert folder.is_dir()
+        folder.parent.chmod(0o700)
+
+    @pytest.mark.parametrize("error", [OSError(28, MARKER), KeyboardInterrupt()], ids=type)
+    def test_a_run_whose_owner_cannot_be_recorded_is_removed(
+        self,
+        tmp_path: Path,
+        manager: WorkspaceManager,
+        monkeypatch: pytest.MonkeyPatch,
+        error: BaseException,
+    ) -> None:
+        monkeypatch.setattr("agentic_sdlc.workspace.manager._write_owner", fail_with(error))
+        expected = WorkspaceSetupError if isinstance(error, OSError) else KeyboardInterrupt
+        with pytest.raises(expected), manager.create_run(OLD_RUN):
             pytest.fail("the run must not start")
         assert run_folders(tmp_path) == []
 

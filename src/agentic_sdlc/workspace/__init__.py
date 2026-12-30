@@ -15,6 +15,8 @@ from agentic_sdlc.workspace.errors import (
     ProjectFileError,
     WorkspaceClosedError,
     WorkspaceError,
+    WorkspaceExistsError,
+    WorkspaceRemovalError,
     WorkspaceSetupError,
 )
 from agentic_sdlc.workspace.files import FileListing, ProjectFile, ProjectFiles
@@ -39,7 +41,9 @@ __all__ = [
     "SavedOutput",
     "WorkspaceClosedError",
     "WorkspaceError",
+    "WorkspaceExistsError",
     "WorkspaceManager",
+    "WorkspaceRemovalError",
     "WorkspaceSettings",
     "WorkspaceSetupError",
     "locate_project_root",

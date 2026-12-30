@@ -1084,6 +1084,25 @@ with WorkspaceManager(locate_project_root()).create_run() as run:
 - The saved file decides what is kept, not a flag in memory. If its presence can't be checked, the
   run's folder is kept.
 - A second Ctrl+C during cleanup stops the cleanup and leaves the folder for a later one.
+- If another folder has taken the place of the run's folder, it is left alone and `cleanup_failed` is set.
+
+**A chosen ID (Stage 4).** The workflow engine saves an attempt's workspace ID before the folder exists.
+`create_run(run_id)` uses that ID, and `remove_run(run_id)` can delete the folder later, from another process.
+
+| Situation | What happens |
+|---|---|
+| The ID isn't 32 lowercase hexadecimal digits | `ValueError`. Nothing is touched |
+| Anything with that name exists when a run is created | `WorkspaceExistsError`. It is left as it is |
+| `remove_run` finds no folder | Nothing to do |
+| `remove_run` finds a folder | It is deleted only if its `.owner` file names exactly this ID. The file must be an ordinary one and the folder the user's own, not a link |
+| The proof is missing, or deleting fails | `WorkspaceRemovalError`. An unproven folder is left untouched |
+
+- The owner file is next to `project/`, so no agent tool can see it. `ask` doesn't write one.
+- `remove_run` can't know whether somebody still works in the folder. The engine calls it only while it holds
+  the run's lock.
+- A process that is killed in the short time between creating the folder and writing the file leaves a folder
+  without proof. It is then removed by age, as described [below](#retention-and-concurrency).
+- This guards against mistakes, not against other programs of the same user. They could write such a file.
 
 ### Modules
 
