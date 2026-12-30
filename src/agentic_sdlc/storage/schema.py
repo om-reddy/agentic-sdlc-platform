@@ -22,7 +22,8 @@ Design notes:
 
 import hashlib
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
@@ -42,7 +43,12 @@ from agentic_sdlc.domain.models import (
     Stage,
     StageStatus,
 )
-from agentic_sdlc.storage.database import IN_MEMORY, connect, verify_integrity_settings
+from agentic_sdlc.storage.database import (
+    IN_MEMORY,
+    connect,
+    is_lock_conflict,
+    verify_integrity_settings,
+)
 from agentic_sdlc.storage.triggers import triggers_for
 
 SCHEMA_VERSION = 2
@@ -67,7 +73,11 @@ class DatabaseKind(StrEnum):
 
 
 class UnsupportedDatabaseError(RuntimeError):
-    """The database isn't one that this version may use. Nothing in it was changed."""
+    """The database isn't one that this version may use.
+
+    This program changed nothing in it. SQLite itself may have undone a change that a crash left
+    unfinished, which it does when a file is opened for writing, before its content can be checked.
+    """
 
 
 # ----- Tables -----------------------------------------------------------------------------
@@ -310,7 +320,10 @@ def _create_objects(conn: sqlite3.Connection, kind: DatabaseKind) -> None:
 # ----- Recognizing an existing database ---------------------------------------------------
 
 _OLD_DEMO_FINGERPRINT = "c684701db2b6f5ca8af6d90312e86c8bc3f4a2eae5e555ab93a1491866199805"
-"""Fingerprint of the complete version 1 schema, which never changed while it was in use."""
+"""Fingerprint of the complete version 1 schema, which never changed while it was in use.
+
+It was calculated with ``ignore_spacing``, so version 1 files must be compared in the same way.
+"""
 
 _OLD_DEMO_TABLES = (
     "agent_events",
@@ -329,8 +342,12 @@ class _State(StrEnum):
     OLD_DEMO = "old_demo"
 
 
-def _fingerprint(conn: sqlite3.Connection) -> str | None:
+def _fingerprint(conn: sqlite3.Connection, *, ignore_spacing: bool = False) -> str | None:
     """A hash of every table, index, trigger and view, or None if there are none.
+
+    SQLite keeps the text of each statement exactly as it was written, and it is compared exactly.
+    Spaces matter: inside quotes they are part of a rule, as in ``status = 'failed'``.
+    ``ignore_spacing`` is only for recognizing version 1 (``_OLD_DEMO_FINGERPRINT``).
 
     Names that start with ``sqlite_`` are reserved for SQLite's own objects.
     """
@@ -339,8 +356,9 @@ def _fingerprint(conn: sqlite3.Connection) -> str | None:
     ).fetchall()
     if not rows:
         return None
-    # Only spacing is normalized, so any real difference gives another fingerprint.
-    objects = sorted((*tuple(row)[:3], " ".join(row[3].split())) for row in rows)
+    objects = sorted(
+        (*tuple(row)[:3], " ".join(row[3].split()) if ignore_spacing else row[3]) for row in rows
+    )
     return hashlib.sha256(repr(objects).encode()).hexdigest()
 
 
@@ -363,9 +381,24 @@ def _holds_only_simulated(conn: sqlite3.Connection, tables: Iterable[str]) -> bo
     )
 
 
+@contextmanager
+def _unreadable_is_unsupported() -> Iterator[None]:
+    """Turn SQLite's errors into ``UnsupportedDatabaseError``, except lock conflicts.
+
+    The one place that decides this. A lock conflict passes through unchanged, because it says
+    nothing about the file.
+    """
+    try:
+        yield
+    except sqlite3.DatabaseError as error:
+        if is_lock_conflict(error):
+            raise
+        raise UnsupportedDatabaseError("the database cannot be read safely") from error
+
+
 def _inspect(conn: sqlite3.Connection, kind: DatabaseKind) -> _State:
     """Decide what the database is, by reading only. Anything not recognized is refused."""
-    try:
+    with _unreadable_is_unsupported():
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         marker = conn.execute("PRAGMA application_id").fetchone()[0]
         fingerprint = _fingerprint(conn)
@@ -373,25 +406,25 @@ def _inspect(conn: sqlite3.Connection, kind: DatabaseKind) -> _State:
             return _State.EMPTY
         if version == SCHEMA_VERSION:
             if marker != kind.marker:
-                raise UnsupportedDatabaseError(f"this is not a {kind} database; nothing changed")
+                raise UnsupportedDatabaseError(f"this is not a {kind} database")
             if fingerprint != _expected_fingerprint(kind):
                 raise UnsupportedDatabaseError(
-                    "the database's tables or rules differ from the expected ones; nothing changed"
+                    "the database's tables or rules differ from the expected ones"
                 )
             return _State.READY
-        if version == 1 and marker == 0 and fingerprint == _OLD_DEMO_FINGERPRINT:
+        if (
+            version == 1
+            and marker == 0
+            and _fingerprint(conn, ignore_spacing=True) == _OLD_DEMO_FINGERPRINT
+        ):
             if kind is DatabaseKind.DEMO and _holds_only_simulated(conn, _OLD_DEMO_TABLES):
                 return _State.OLD_DEMO
             raise UnsupportedDatabaseError(
-                "this version 1 database is not a demo with only simulated records; nothing changed"
+                "this version 1 database is not a demo with only simulated records"
             )
-    except sqlite3.DatabaseError as error:
-        raise UnsupportedDatabaseError(
-            "the database cannot be read safely; nothing changed"
-        ) from error
     raise UnsupportedDatabaseError(
         f"database schema version {version} is not supported or not recognized "
-        f"(expected {SCHEMA_VERSION}); nothing changed"
+        f"(expected {SCHEMA_VERSION})"
     )
 
 
@@ -399,6 +432,21 @@ def database_kind(conn: sqlite3.Connection) -> DatabaseKind | None:
     """The kind in the database's marker, or None if it has no known marker."""
     marker = conn.execute("PRAGMA application_id").fetchone()[0]
     return next((kind for kind in DatabaseKind if kind.marker == marker), None)
+
+
+def require_current_database(conn: sqlite3.Connection, kind: DatabaseKind) -> None:
+    """Raise ``UnsupportedDatabaseError`` unless this is a complete, current ``kind`` database.
+
+    This only reads, and neither starts nor ends a transaction. Before writing, call it inside the
+    write transaction, so that no other process can change the database after the check.
+
+    **This isn't a check of the data.** It proves that the tables and rules are the expected ones,
+    not that the stored rows are complete, undamaged or valid. Code that uses a row must
+    validate it. Scans of the whole file, such as ``PRAGMA integrity_check``, are for diagnosis,
+    not for each operation.
+    """
+    if _inspect(conn, kind) is not _State.READY:
+        raise UnsupportedDatabaseError("the database is empty or has an old version")
 
 
 # ----- Creating and opening ---------------------------------------------------------------
@@ -424,7 +472,7 @@ def initialize_schema(
             if not recreate_old_demo:
                 raise UnsupportedDatabaseError(
                     "this demo database has the old schema version 1. Seed the demo data to "
-                    "recreate it, or delete the file; nothing changed"
+                    "recreate it, or delete the file"
                 )
             for table in _OLD_DEMO_TABLES:
                 conn.execute(f"DROP TABLE {table}")
@@ -457,4 +505,63 @@ def open_database(
     except BaseException:
         conn.close()
         raise
+    return conn
+
+
+def _marked_kind(file: Path, wait_seconds: float) -> DatabaseKind | None:
+    """Read a file's marker without changing the file, even if a crash left it half-changed."""
+    try:
+        conn = connect(file, read_only=True, wait_seconds=wait_seconds)
+        try:
+            return database_kind(conn)
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", 0) != sqlite3.SQLITE_READONLY_ROLLBACK:
+            raise
+    # A crash left a journal, and SQLite wants to undo the unfinished change before reading, which
+    # a read-only connection can't do. "immutable" ignores the journal. That is safe only for the
+    # marker, which never changes after the database is created.
+    # Never read the file with open() instead: closing it would drop this process's SQLite locks.
+    conn = sqlite3.connect(f"{file.resolve().as_uri()}?immutable=1", uri=True)
+    try:
+        return database_kind(conn)
+    finally:
+        conn.close()
+
+
+def open_existing_database(
+    path: str | Path, kind: DatabaseKind, *, wait_seconds: float = 5.0
+) -> sqlite3.Connection:
+    """Open a database of ``kind`` for writing. The file must exist and is never created.
+
+    1. The marker is read without changing anything. A file of another kind is refused here.
+    2. The file is opened for writing. If a crash interrupted a write, SQLite now undoes it.
+    3. The complete schema is checked. It couldn't be before, while the file was half-changed.
+
+    What this can't detect: a journal from another database that was put next to the file, which
+    SQLite would apply, or a file that is swapped between steps 1 and 2. The marker prevents
+    mistakes, but doesn't prove who made the file.
+
+    Raises:
+        UnsupportedDatabaseError: the file is missing, unreadable or not a current ``kind`` one.
+        sqlite3.OperationalError: a lock conflict. Usually another connection held its lock for
+            ``wait_seconds``, but SQLite can give up sooner (see ``is_lock_conflict``).
+    """
+    file = Path(path)
+    if not file.is_file():
+        raise UnsupportedDatabaseError("there is no database file; nothing was created")
+    with _unreadable_is_unsupported():
+        if _marked_kind(file, wait_seconds) is not kind:
+            raise UnsupportedDatabaseError(f"this is not a {kind} database")
+        conn = connect(file, create=False, wait_seconds=wait_seconds)
+        try:
+            # One read transaction, so every part of the check sees the same state. The first
+            # read takes the lock, and undoes an unfinished change.
+            conn.execute("BEGIN")
+            require_current_database(conn, kind)
+            conn.rollback()
+        except BaseException:
+            conn.close()
+            raise
     return conn

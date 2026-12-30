@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from agentic_sdlc.domain.budget import TokenCounts, UsageReport
 from agentic_sdlc.domain.models import (
     AgentEvent,
     AgentRole,
@@ -23,6 +24,13 @@ from agentic_sdlc.domain.models import (
     StageStatus,
     WorkflowRun,
     hash_content,
+)
+from agentic_sdlc.storage.run_store import (
+    CompletedAttempt,
+    NewArtifact,
+    NewAttempt,
+    NewRun,
+    StoppedAttempt,
 )
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -253,3 +261,107 @@ def make_live_artifact(**overrides: Any) -> Artifact:
         "content_sha256": hash_content(content),
     }
     return Artifact(**{**data, **overrides})
+
+
+# ----- Run store input (Step 4.4) ---------------------------------------------------------
+
+
+def make_new_run(**overrides: Any) -> NewRun:
+    data: dict[str, Any] = {
+        "run_id": "run_live",
+        "feature_request_id": "fr_test",
+        "intake_attempt_id": "att_intake",
+        "title": "Customer wishlist",
+        "summary": "Let customers save books to a wishlist.",
+        "requested_by": "Storefront Product",
+        "priority": Priority.HIGH,
+        "workflow_version": "1",
+        "max_attempts_per_step": 3,
+        "token_budget": 200_000,
+        "min_output_tokens": 2_000,
+    }
+    return NewRun(**{**data, **overrides})
+
+
+def make_new_attempt(number: int = 1, **overrides: Any) -> NewAttempt:
+    """The given attempt at the requirements step. Its IDs differ for each number."""
+    data: dict[str, Any] = {
+        "attempt_id": f"att_{number}",
+        "run_id": "run_live",
+        "stage": Stage.REQUIREMENTS,
+        "attempt": number,
+        "agent_role": AgentRole.REQUIREMENTS,
+        "workspace_id": f"{number:032x}",
+        "prompt_version": "requirements-test",
+        "agent_token_limit": 100_000,
+    }
+    return NewAttempt(**{**data, **overrides})
+
+
+def make_counts(
+    input_tokens: int = 0, output_tokens: int = 0, cache_read: int = 0, cache_creation: int = 0
+) -> TokenCounts:
+    return TokenCounts(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_input_tokens=cache_read,
+        cache_creation_input_tokens=cache_creation,
+    )
+
+
+def make_stop(
+    number: int = 1,
+    *,
+    usage: TokenCounts | None = None,
+    open_reserved: int | None = None,
+    **overrides: Any,
+) -> StoppedAttempt:
+    """The end of the given attempt. By default nothing is known about its usage."""
+    data: dict[str, Any] = {
+        "attempt_id": f"att_{number}",
+        "status": StageStatus.FAILED,
+        "error_code": "timeout",
+        "report": UsageReport(usage=usage, open_reserved_tokens=open_reserved),
+    }
+    return StoppedAttempt(**{**data, **overrides})
+
+
+def make_new_artifact(**overrides: Any) -> NewArtifact:
+    data: dict[str, Any] = {
+        "artifact_id": "art_1",
+        "artifact_type": ArtifactType.REQUIREMENTS,
+        "title": "Requirements: Customer wishlist",
+        "content": '{"summary": "wishlist"}',
+        "schema_version": "requirements/1",
+    }
+    return NewArtifact(**{**data, **overrides})
+
+
+DESIGN: dict[str, Any] = {
+    "artifact_id": "art_2",
+    "artifact_type": ArtifactType.DESIGN,
+    "title": "Design: Customer wishlist",
+    "schema_version": "design/1",
+}
+"""Changes that turn the default new artifact into that of a second step."""
+
+
+def make_complete(
+    number: int = 1,
+    *,
+    usage: TokenCounts | None = None,
+    open_reserved: int | None = 0,
+    artifact: dict[str, Any] | None = None,
+    **overrides: Any,
+) -> CompletedAttempt:
+    """The success of the given attempt, by default at the last step."""
+    data: dict[str, Any] = {
+        "attempt_id": f"att_{number}",
+        "model": "test-model",
+        "report": UsageReport(
+            usage=usage or make_counts(1_000, 500), open_reserved_tokens=open_reserved
+        ),
+        "artifact": make_new_artifact(**(artifact or {})),
+        "last_step": True,
+    }
+    return CompletedAttempt(**{**data, **overrides})

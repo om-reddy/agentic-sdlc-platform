@@ -54,8 +54,8 @@ models are shared by every layer.
 
 | Layer | Package | Responsibility |
 |---|---|---|
-| Domain | `agentic_sdlc.domain` | Immutable Pydantic models and enums for feature requests, runs, stage executions, agent events, approval decisions, artifacts and their links (`models.py`). The allowed state changes of live runs and attempts (`transitions.py`). Structured requirements with strict validation: `Requirements`, `UserStory`, `AcceptanceCriterion` and `Assumption` (`requirements.py`), returned by `RequirementsAgent`; see [Requirements traceability](#requirements-traceability). No I/O. |
-| Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema, versioning and safe creation (`schema.py`), database rules (`triggers.py`), and `WorkflowRepository` (`repository.py`), which contains all queries. |
+| Domain | `agentic_sdlc.domain` | Immutable Pydantic models and enums for feature requests, runs, stage executions, agent events, approval decisions, artifacts and their links (`models.py`). The allowed state changes of live runs and attempts (`transitions.py`), and their budget and charges (`budget.py`). Structured requirements with strict validation: `Requirements`, `UserStory`, `AcceptanceCriterion` and `Assumption` (`requirements.py`), returned by `RequirementsAgent`; see [Requirements traceability](#requirements-traceability). No I/O. |
+| Storage | `agentic_sdlc.storage` | SQLite connections (`database.py`), schema, versioning and safe creation (`schema.py`), database rules (`triggers.py`), `WorkflowRepository` (`repository.py`), which contains the queries of the dashboard and writes demo data, and `RunStore` (`run_store.py`), the only code that changes live runs. See [Run store](#run-store-stage-4). |
 | Demo data | `agentic_sdlc.demo` | Deterministic generator of simulated runs for Acme Bookstore (`seed.py`, `scenarios.py`), plus a command-line seeder. |
 | Services | `agentic_sdlc.services` | Business calculations and page data: overview metrics, run lists and details, agent summaries, workflow stage aggregation, execution lists and artifact views. Pure functions over domain models, plus thin `load_*` functions that call the repository. |
 | Web | `agentic_sdlc.web` | FastAPI application factory, routes, settings, security headers, htmx helpers, display formatting, SVG chart geometry, Jinja2 templates and static assets. No SQL and no business rules. |
@@ -75,7 +75,9 @@ services or storage, which tests also enforce. The CLI and its two modules impor
 LLM, tools and workspace packages. The CLI imports the adapter only inside
 its default client factory, never at module level, and never imports the Anthropic SDK
 directly; tests enforce both. The workspace package imports only the standard library and
-Pydantic, and only the tools package and the CLI use it, which tests also enforce.
+Pydantic, and only the tools package and the CLI use it, which tests also enforce. Storage imports
+only the domain. Nothing uses the run store yet, and tests check that the website, the services and the
+demo never do.
 
 ## Request and response flow
 
@@ -164,8 +166,9 @@ erDiagram
 - Tables are `STRICT`, so an `INTEGER` column can't hold 5.5 or text. This needs SQLite 3.37 or
   newer (2021), which `connect()` checks.
 - Children refer to their run's ID **and** execution mode, so the modes can't mix in one run.
-- Timestamps are stored as ISO 8601 text in UTC, which date filters and sorting compare. Decimals
-  are optional today, so two times within the same second may sort wrongly.
+- Timestamps are stored as ISO 8601 text in UTC, which date filters and sorting compare. The
+  run store always writes six decimals, so text order is time order. Demo times are whole seconds, and
+  date filters compare correctly with both.
 - Repository writes are atomic (`with conn:`). `replace_simulated_data` deletes and
   re-inserts all simulated records in one transaction.
 - `WorkflowRepository` reads any database, but writes only simulated records, and only to a demo
@@ -197,6 +200,63 @@ They apply to live runs only. Simulated runs are stored complete and never chang
 **An allowed change isn't proof that it is justified.** The database accepts `succeeded` for a
 running run in which no step has run, because it doesn't know the workflow's steps. The
 orchestrator must confirm that every step has completed.
+
+### Run store (Stage 4)
+
+`RunStore` saves live runs in an existing live database. No application code uses it or creates a live
+database yet. The orchestrator (Step 4.5) will be its first user. The decisions are in
+[ADR-0011](adr/0011-workflow-orchestration-and-run-state.md) and
+[ADR-0012](adr/0012-run-store-connections-and-commit-reconciliation.md).
+
+| Operation | Saves in one transaction | Run afterwards |
+|---|---|---|
+| `create_run` | Feature request, run, completed intake | `running` |
+| `start_attempt` | A running attempt with its allowance, before any paid request | `running`, or `failed` if a limit is reached |
+| `record_usage` | Usage so far, which never decreases | `running` |
+| `stop_attempt` | The failed or interrupted attempt with its charge | `paused`, or `failed` if a limit is reached |
+| `complete_attempt` | Links, artifact with its hash, the succeeded attempt with its charge | `succeeded` after the last step. Otherwise `running`, or `failed` if too little budget is left |
+| `mark_run_damaged` | The end of an unfinished run whose data can't be used | `failed` |
+
+```mermaid
+flowchart TD
+    begin["Open a checked connection and take the write lock"] --> look{"What is stored?"}
+    look -->|"The operation can start"| commit["Check the conditions, write, commit"]
+    look -->|"Already saved"| same["Return the run, write nothing"]
+    look -->|"Something else"| refuse["Refuse, write nothing"]
+    commit -->|"Confirmed"| done["Return the result"]
+    commit -->|"Certainly not saved"| failed["NotSavedError"]
+    commit -->|"Uncertain"| again{"Look again with a new connection"}
+    again -->|"Everything is saved"| found["Return the run. Start instead reports it as uncertain"]
+    again -->|"Nothing is saved"| commit
+    again -->|"Anything else"| unknown["SaveUncertainError: the caller stops"]
+```
+
+- **One connection for each operation.** Each one checks the file's kind, schema and settings again. The
+  write lock is taken before anything is read, so two processes can't act on the same old state.
+- **Durable commits.** `synchronous = EXTRA` and, on macOS, `fullfsync` lower the risk of losing a
+  confirmed change in a power loss. They can't remove it.
+- **Only the local transaction is tried again**, never a step or a model request.
+- **A returned attempt is permission to send paid requests.** Start returns one only after its own confirmed
+  commit, so one attempt is returned at most once within one database file.
+- **A repeated call** of another operation is confirmed if its complete effects are stored, also after the run
+  has moved on. That is no proof that the input was the same.
+- **Times give an order.** Each new time is later than those stored in the run. After the computer's clock was
+  set back, they aren't exact measurements.
+
+**What the store doesn't check.** It doesn't know the workflow, and it doesn't know who owns an attempt. The
+orchestrator must check the order of steps, `last_step`, the artifact type, the parents and their hashes, and
+must hold the run's process lock. The [roadmap](roadmap.md) lists these as requirements for Step 4.5.
+
+**Known limits:**
+
+- A replaced database file is noticed only within one operation, and not if its content is overwritten in place
+  or a new file gets the number of a deleted one.
+- A run with a record that breaks its model's rules can only be reported, not marked as damaged.
+- The errors behind the store's own errors can contain stored text, so they must never be shown or logged.
+
+**How it was tested.** Besides unit tests, real processes are killed before, after and at random moments around
+the commit, and four processes compete for the same run. This simulates a crash of the program, not a power
+loss.
 
 ### Where each rule is enforced
 
@@ -232,7 +292,7 @@ doesn't cover the differences above, feature requests, events, approvals or rule
 ### Token accounting for each attempt
 
 **The attempts are authoritative.** Budget decisions use only the attempts' allowances and charges.
-A run's own `input_tokens` and `output_tokens` are a summary for display.
+A run's own `input_tokens` and `output_tokens` are a summary for display. Its input includes cached tokens.
 
 
 | Field | Meaning |
@@ -1760,9 +1820,9 @@ Simulated and live runs share the same domain models, tables, queries and pages
 - **Today:** all records are `simulated`, generated by `agentic_sdlc.demo` with a fixed seed
   ([ADR-0005](adr/0005-deterministic-synthetic-data.md)). The interface shows a site-wide
   banner and "Simulated" badges.
-- **Planned:** the orchestrator and agents will write `live` records through the same
-  repository. The seeder only replaces simulated records, so the two can coexist, and the
-  dashboard will show both without changes to its queries.
+- **Planned:** the orchestrator will write `live` records through the [run store](#run-store-stage-4) into a
+  separate, private database. The dashboard will read one of the two files with the same queries: the demo
+  by default, or the live one, only on localhost.
 
 ## Current limitations
 
@@ -1786,7 +1846,7 @@ Simulated and live runs share the same domain models, tables, queries and pages
 
 Following the [roadmap](roadmap.md):
 
-1. A persistent orchestrator writing `live` records.
+1. An orchestrator that writes `live` records through the run store.
 2. Specialized agents, automated review and testing, human approval gates, observability
    and cost budgets.
 3. Approval actions in the dashboard, with authentication, and a Requirements Traceability
