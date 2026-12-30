@@ -18,6 +18,7 @@ from agentic_sdlc.domain.models import RunDetail, RunStatus, StageExecution, Wor
 from agentic_sdlc.storage import run_store
 from agentic_sdlc.storage.database import connect, primary_error_code, utc_text
 from agentic_sdlc.storage.run_store import (
+    DatabaseReplacedError,
     NotSavedError,
     RunNotFoundError,
     RunStore,
@@ -961,16 +962,38 @@ class TestReplacedFile:
         if then == "replaced":
             assert content(path)["workflow_runs"] == []
 
-    def test_a_replacement_between_two_operations_is_normal(
-        self, path: Path, store: RunStore
+    @pytest.mark.parametrize("operation", [start, record, stop, complete, mark])
+    @pytest.mark.parametrize("then", ["replaced", "deleted"])
+    def test_a_store_never_changes_to_another_file(
+        self, path: Path, store: RunStore, operation: Callable[[RunStore], object], then: str
     ) -> None:
-        # Each operation stands alone, so restoring a backup in between is allowed.
-        store.create_run(make_new_run())
+        # Otherwise "no such attempt" in an older copy would read as "never saved".
+        store.get_run("run_live")
         other = path.with_name("other.sqlite3")
         open_database(other, DatabaseKind.LIVE).close()
-        os.replace(other, path)
+        RunStore(other, clock=lambda: T0).create_run(make_new_run())
+        before = content(other)
+        path.unlink()
+        if then == "replaced":
+            os.replace(other, path)
+        for call in (lambda: store.get_run("run_live"), lambda: operation(store)):
+            with pytest.raises(DatabaseReplacedError):
+                call()
+        if then == "replaced":
+            assert content(path) == before
+            assert RunStore(path).get_run("run_live") is not None  # a new store accepts it
+        else:
+            assert not path.exists()
+
+    def test_a_file_that_was_refused_does_not_count_as_used(self, path: Path) -> None:
+        good = path.with_name("good.sqlite3")
+        os.replace(path, good)
+        path.write_text("not a database", encoding="utf-8")
+        store = RunStore(path)
+        with pytest.raises(UnsupportedDatabaseError):
+            store.get_run("run_live")
+        os.replace(good, path)
         assert store.get_run("run_live") is None
-        store.create_run(make_new_run())
 
 
 class TestCleanup:

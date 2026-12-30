@@ -44,10 +44,10 @@ def test_the_check_recognizes_every_kind_of_import(tmp_path: Path) -> None:
         assert uses_run_store(file)
 
 
-def test_nothing_uses_the_run_store_yet() -> None:
-    # Step 4.5 adds "orchestration" here, and Step 4.7 the command line.
+def test_only_the_orchestration_uses_the_run_store() -> None:
+    # Step 4.7 adds the command line, which creates the store.
     users = {package_of(path) for path in SOURCES if uses_run_store(path)}
-    assert users == set()
+    assert users == {"orchestration"}
     assert users.isdisjoint(NEVER)
 
 
